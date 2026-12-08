@@ -1,0 +1,4 @@
+jdk:
+  - openjdk17
+install:
+  - ./mvnw --batch-mode --no-transfer-progress install -DskipTests
