@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package ai.jev.resilience.client;
 
 import ai.jev.resilience.config.JevResilienceProperties;

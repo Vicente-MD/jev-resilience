@@ -1,7 +1,13 @@
+// SPDX-License-Identifier: MIT
+
 package ai.jev.resilience.aop;
 
 import ai.jev.resilience.annotation.SemanticCircuitBreaker;
-import ai.jev.resilience.client.JevEvaluationService;
+import ai.jev.resilience.config.SemanticResilienceProperties;
+import ai.jev.resilience.detector.SemanticContext;
+import ai.jev.resilience.detector.SemanticFailureDetector;
+import ai.jev.resilience.detector.SemanticVerdict;
+import ai.jev.resilience.exception.SemanticEvaluationException;
 import ai.jev.resilience.exception.SemanticFailureException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,74 +16,124 @@ import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-/**
- * Intercepts methods annotated with {@link SemanticCircuitBreaker} and screens their emitted
- * items for silent failures via {@link JevEvaluationService}, entirely on the reactive pipeline
- * (no blocking calls are ever made).
- *
- * <p>For {@code Mono<T>}-returning methods, the original Mono is transformed with
- * {@code flatMap}: each emitted item is stringified, sent to Jev, and either passed through
- * unchanged or replaced with a {@link Mono#error(Throwable)} carrying a
- * {@link SemanticFailureException} when the Jev confidence score exceeds the configured
- * threshold. {@code Flux<T>}-returning methods are supported the same way via
- * {@code flatMap} per-element.
- */
-@Aspect
-public class ReactiveSemanticCircuitBreakerAspect {
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicLong;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Screens emitted values from annotated reactive methods. */
+@Aspect
+@Order(Ordered.LOWEST_PRECEDENCE)
+public class ReactiveSemanticCircuitBreakerAspect {
     private static final Logger log = LoggerFactory.getLogger(ReactiveSemanticCircuitBreakerAspect.class);
 
-    private final JevEvaluationService jevEvaluationService;
+    private static final long WARNING_INTERVAL_NANOS = Duration.ofMinutes(1).toNanos();
+
+    private final AtomicLong lastWarning = new AtomicLong(System.nanoTime() - WARNING_INTERVAL_NANOS);
+    private final SemanticFailureDetector detector;
     private final ObjectMapper objectMapper;
+    private final SemanticResilienceProperties properties;
+    private final Duration timeout;
 
-    public ReactiveSemanticCircuitBreakerAspect(JevEvaluationService jevEvaluationService, ObjectMapper objectMapper) {
-        this.jevEvaluationService = jevEvaluationService;
+    public ReactiveSemanticCircuitBreakerAspect(SemanticFailureDetector detector, ObjectMapper objectMapper,
+                                               SemanticResilienceProperties properties, Duration timeout) {
+        this.detector = detector;
         this.objectMapper = objectMapper;
+        this.properties = properties;
+        this.timeout = timeout;
     }
 
-    @Around("@annotation(semanticCircuitBreaker)")
-    public Object around(ProceedingJoinPoint joinPoint, SemanticCircuitBreaker semanticCircuitBreaker) throws Throwable {
+    @Around(value = "@annotation(annotation)", argNames = "joinPoint,annotation")
+    public Object around(ProceedingJoinPoint joinPoint, SemanticCircuitBreaker annotation) throws Throwable {
         Object result = joinPoint.proceed();
-        double threshold = semanticCircuitBreaker.confidenceThreshold();
+        if (!(result instanceof Mono<?>) && !(result instanceof Flux<?>)) {
+            log.warn("@SemanticCircuitBreaker requires Mono or Flux: {}", joinPoint.getSignature());
+            return result;
+        }
 
+        double threshold = annotation.confidenceThreshold() == SemanticCircuitBreaker.INHERIT_THRESHOLD
+                ? properties.getThreshold() : annotation.confidenceThreshold();
+        if (!Double.isFinite(threshold) || threshold < 0 || threshold > 1) {
+            throw new IllegalArgumentException("Semantic threshold must be between 0 and 1");
+        }
+        SemanticContext context = new SemanticContext(joinPoint.getSignature().toLongString());
         if (result instanceof Mono<?> mono) {
-            return mono.flatMap(item -> screen(item, threshold));
+            return mono.flatMap(item -> screen(item, context, threshold));
         }
-        if (result instanceof Flux<?> flux) {
-            return flux.flatMap(item -> screen(item, threshold));
-        }
-
-        log.warn(
-                "@SemanticCircuitBreaker applied to a method not returning Mono/Flux ({}). "
-                        + "Skipping semantic evaluation for: {}",
-                result == null ? "null" : result.getClass(), joinPoint.getSignature());
-        return result;
+        // One evaluation at a time keeps items in order. Materializing makes an upstream error
+        // wait its turn instead of discarding items that are still being screened.
+        return ((Flux<?>) result).materialize().concatMap(signal -> {
+            if (signal.isOnNext()) {
+                return screen(signal.get(), context, threshold);
+            }
+            return signal.isOnError() ? Mono.error(signal.getThrowable()) : Mono.empty();
+        });
     }
 
-    @SuppressWarnings("unchecked")
-    private <T> Mono<T> screen(T item, double threshold) {
-        String payload = stringify(item);
-        return jevEvaluationService.evaluateSilentFailure(payload)
-                .flatMap(score -> {
-                    if (score > threshold) {
-                        return Mono.<T>error(new SemanticFailureException(score, payload));
+    private <T> Mono<T> screen(T item, SemanticContext context, double threshold) {
+        return Mono.fromSupplier(() -> checkedPayload(item))
+                .flatMap(payload -> Mono.defer(() -> detector.evaluate(payload, context))
+                        .timeout(timeout)
+                        .switchIfEmpty(Mono.error(new IllegalStateException("Detector returned an empty verdict")))
+                        .map(verdict -> new Evaluation(payload, verdict)))
+                .onErrorResume(error -> {
+                    if (!properties.isFailOpen()) {
+                        return Mono.error(new SemanticEvaluationException(error));
+                    }
+                    logUnavailable(context, error);
+                    return Mono.empty();
+                })
+                .flatMap(evaluation -> {
+                    SemanticVerdict verdict = evaluation.verdict();
+                    if (verdict.isFailure() && verdict.score() > threshold) {
+                        String retainedPayload = properties.isIncludePayloadInException() ? evaluation.payload() : null;
+                        return Mono.<T>error(new SemanticFailureException(verdict.score(), retainedPayload));
                     }
                     return Mono.just(item);
-                });
+                })
+                .defaultIfEmpty(item);
+    }
+
+    /** Warns at most once a minute so an outage is visible without flooding the log. */
+    private void logUnavailable(SemanticContext context, Throwable error) {
+        // Only the type and status: messages can carry URLs or response content.
+        String cause = SemanticEvaluationException.describeFailure(error);
+        long now = System.nanoTime();
+        long previous = lastWarning.get();
+        if (now - previous >= WARNING_INTERVAL_NANOS && lastWarning.compareAndSet(previous, now)) {
+            log.warn("Semantic evaluation unavailable for {} ({}); passing the response through unscreened",
+                    context.operation(), cause);
+        } else {
+            log.debug("Semantic evaluation unavailable for {} ({})", context.operation(), cause);
+        }
+    }
+
+    private String checkedPayload(Object item) {
+        String payload = stringify(item);
+        long maxBytes = properties.getMaxPayloadSize().toBytes();
+        if (maxBytes > 0 && (payload.length() > maxBytes || payload.getBytes(UTF_8).length > maxBytes)) {
+            throw new PayloadTooLargeException();
+        }
+        return payload;
     }
 
     private String stringify(Object item) {
-        if (item instanceof String s) {
-            return s;
+        if (item instanceof String text) {
+            return text;
         }
         try {
             return objectMapper.writeValueAsString(item);
         } catch (JsonProcessingException e) {
-            log.warn("Failed to serialize payload for Jev evaluation, using toString() fallback: {}", e.toString());
             return String.valueOf(item);
         }
     }
+
+    private record Evaluation(String payload, SemanticVerdict verdict) {}
+
+    private static class PayloadTooLargeException extends RuntimeException {}
 }

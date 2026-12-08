@@ -1,79 +1,57 @@
+// SPDX-License-Identifier: MIT
+
 package ai.jev.resilience.client;
 
-import ai.jev.resilience.client.dto.JevRequest;
-import ai.jev.resilience.client.dto.JevResponse;
 import ai.jev.resilience.config.JevResilienceProperties;
+import ai.jev.resilience.detector.SemanticContext;
+import ai.jev.resilience.detector.SemanticFailureDetector;
+import ai.jev.resilience.detector.SemanticVerdict;
+import ai.jev.resilience.provider.SystemOneDetector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
-import java.time.Duration;
 import java.util.Map;
 
-/**
- * Non-blocking client for TypeSafe Jev's {@code /v1/systemone} endpoint.
- *
- * <p>Submits a single {@code Noul} question against the stringified response payload and
- * returns the resulting confidence score (0.0-1.0) that the payload represents a silent
- * failure. The entire call chain is reactive: no thread is ever blocked waiting on the
- * TypeSafe API.
- */
-public class JevEvaluationService {
-
+/** Non-blocking detector using TypeSafe Jev's System One API. */
+public class JevEvaluationService implements SemanticFailureDetector {
     private static final Logger log = LoggerFactory.getLogger(JevEvaluationService.class);
-    private static final String SYSTEM_ONE_PATH = "/v1/systemone";
-
-    private final WebClient webClient;
+    private final SystemOneDetector detector;
     private final JevResilienceProperties properties;
 
-    public JevEvaluationService(WebClient.Builder webClientBuilder, JevResilienceProperties properties) {
+    public JevEvaluationService(WebClient.Builder builder, JevResilienceProperties properties) {
         this.properties = properties;
-        this.webClient = webClientBuilder
+        WebClient client = builder.clone()
                 .baseUrl(properties.getBaseUrl())
-                .defaultHeader("Authorization", "Bearer " + properties.getApiKey())
-                .defaultHeader("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .defaultCookies(Map::clear)
+                .defaultHeaders(headers -> {
+                    headers.clear();
+                    headers.setBearerAuth(properties.getApiKey());
+                })
                 .build();
+        this.detector = new SystemOneDetector(client, "/v1/systemone", properties.getModel(),
+                properties.getQuestionKey(), properties.getInstructions());
     }
 
     /**
-     * Evaluates the given stringified payload with Jev's {@code Noul} primitive, asking whether
-     * it represents a silent failure, maintenance window, or disguised error state.
+     * Evaluates a payload directly using the legacy Jev client contract.
      *
-     * @param payload the stringified response body to evaluate.
-     * @return a {@link Mono} emitting the Jev {@code noul} confidence score (0.0-1.0). On any
-     *         transport error, timeout, or malformed response, the Mono emits {@code 0.0}
-     *         (fail-open: never trips the circuit breaker due to Jev unavailability) after
-     *         logging a warning.
+     * @param payload the stringified response body
+     * @return the failure probability, or zero if the evaluation failed
      */
     public Mono<Double> evaluateSilentFailure(String payload) {
-        JevRequest request = new JevRequest(
-                payload,
-                properties.getModel(),
-                Map.of(properties.getQuestionKey(),
-                        JevRequest.NoulQuestion.of(properties.getInstructions())));
-
-        return webClient.post()
-                .uri(SYSTEM_ONE_PATH)
-                .bodyValue(request)
-                .retrieve()
-                .bodyToMono(JevResponse.class)
+        return Mono.defer(() -> evaluate(payload, new SemanticContext("JevEvaluationService")))
                 .timeout(properties.getTimeout())
-                .map(response -> extractScore(response, properties.getQuestionKey()))
-                .doOnError(error -> log.warn(
-                        "Jev evaluation failed, failing open (treating payload as valid): {}", error.toString()))
+                .map(SemanticVerdict::score)
+                .defaultIfEmpty(0.0)
+                .doOnError(error -> log.warn("Jev evaluation failed, returning 0.0 ({})",
+                        error.getClass().getSimpleName()))
                 .onErrorReturn(0.0);
     }
 
-    private double extractScore(JevResponse response, String questionKey) {
-        if (response == null || response.answers() == null) {
-            return 0.0;
-        }
-        JevResponse.NoulAnswer answer = response.answers().get(questionKey);
-        if (answer == null || answer.noul() == null) {
-            return 0.0;
-        }
-        return answer.noul();
+    @Override
+    public Mono<SemanticVerdict> evaluate(String responseBody, SemanticContext context) {
+        return detector.evaluate(responseBody, context);
     }
 }

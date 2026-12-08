@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: MIT
+
 package ai.jev.resilience.config;
 
+import ai.jev.resilience.provider.SystemOneDetector;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
@@ -11,7 +14,7 @@ import java.time.Duration;
 @ConfigurationProperties(prefix = "typesafe.jev")
 public class JevResilienceProperties {
 
-    /** API key issued by the TypeSafe console (https://console.typesafe.ai/settings/keys). */
+    /** API key issued by the TypeSafe console (https://console.typesafe.ai/keys). */
     private String apiKey;
 
     /** Base URL of the TypeSafe Jev API. Defaults to the public production endpoint. */
@@ -24,11 +27,10 @@ public class JevResilienceProperties {
     private Duration timeout = Duration.ofMillis(750);
 
     /** The Noul question key used in the request/response payload. */
-    private String questionKey = "is_silent_failure";
+    private String questionKey = SystemOneDetector.DEFAULT_QUESTION;
 
     /** The Noul question instructions sent to Jev. */
-    private String instructions =
-            "Does this payload represent a silent failure, a maintenance window, or an error state disguised as a success?";
+    private String instructions = SystemOneDetector.DEFAULT_INSTRUCTIONS;
 
     public String getApiKey() {
         return apiKey;

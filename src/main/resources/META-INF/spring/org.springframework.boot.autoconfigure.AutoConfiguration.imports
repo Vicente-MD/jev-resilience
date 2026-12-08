@@ -1,1 +1,2 @@
-ai.jev.resilience.config.JevResilienceAutoConfiguration
+ai.jev.resilience.config.BuiltInSemanticProvidersAutoConfiguration
+ai.jev.resilience.config.SemanticResilienceAutoConfiguration

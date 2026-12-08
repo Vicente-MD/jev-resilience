@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: MIT
+
 package ai.jev.resilience.client;
 
 import ai.jev.resilience.config.JevResilienceProperties;
+import ai.jev.resilience.detector.SemanticContext;
+import ai.jev.resilience.detector.SemanticVerdict;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -36,7 +40,8 @@ class JevEvaluationServiceRealApiIT {
     @Test
     void detectsADisguisedMaintenanceNotice() {
         Double score = service()
-                .evaluateSilentFailure("{\"status\":\"ok\",\"note\":\"system is currently under maintenance, please retry later\"}")
+                .evaluate("{\"status\":\"ok\",\"note\":\"system is currently under maintenance, please retry later\"}", new SemanticContext("real-api"))
+                .map(SemanticVerdict::score)
                 .block();
 
         assertThat(score).isNotNull();
@@ -47,7 +52,8 @@ class JevEvaluationServiceRealApiIT {
     @Test
     void passesThroughAGenuinelySuccessfulPayload() {
         Double score = service()
-                .evaluateSilentFailure("{\"status\":\"ok\",\"paymentId\":\"pay_123\",\"amount\":4200,\"currency\":\"USD\"}")
+                .evaluate("{\"status\":\"ok\",\"paymentId\":\"pay_123\",\"amount\":4200,\"currency\":\"USD\"}", new SemanticContext("real-api"))
+                .map(SemanticVerdict::score)
                 .block();
 
         assertThat(score).isNotNull();

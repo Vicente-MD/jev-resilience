@@ -1,81 +1,204 @@
+// SPDX-License-Identifier: MIT
+
 package ai.jev.resilience;
 
 import ai.jev.resilience.annotation.SemanticCircuitBreaker;
 import ai.jev.resilience.aop.ReactiveSemanticCircuitBreakerAspect;
-import ai.jev.resilience.client.JevEvaluationService;
+import ai.jev.resilience.config.SemanticResilienceProperties;
+import ai.jev.resilience.detector.SemanticFailureDetector;
+import ai.jev.resilience.detector.SemanticVerdict;
+import ai.jev.resilience.exception.SemanticEvaluationException;
 import ai.jev.resilience.exception.SemanticFailureException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.reactor.circuitbreaker.operator.CircuitBreakerOperator;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.Signature;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
+import org.springframework.util.unit.DataSize;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
-import static org.mockito.ArgumentMatchers.anyString;
+import java.lang.annotation.Annotation;
+import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class ReactiveSemanticCircuitBreakerAspectTest {
-
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private static final Duration TIMEOUT = Duration.ofMillis(750);
+    private final SemanticResilienceProperties properties = new SemanticResilienceProperties();
 
     @Test
-    void passesThroughWhenBelowThreshold() throws Throwable {
-        JevEvaluationService jev = Mockito.mock(JevEvaluationService.class);
-        when(jev.evaluateSilentFailure(anyString())).thenReturn(Mono.just(0.10));
-
-        ReactiveSemanticCircuitBreakerAspect aspect =
-                new ReactiveSemanticCircuitBreakerAspect(jev, objectMapper);
-
-        ProceedingJoinPoint joinPoint = Mockito.mock(ProceedingJoinPoint.class);
-        when(joinPoint.proceed()).thenReturn(Mono.just("all good"));
-        Signature signature = Mockito.mock(Signature.class);
-        when(joinPoint.getSignature()).thenReturn(signature);
-
-        SemanticCircuitBreaker annotation = annotation(0.85);
-
-        Object result = aspect.around(joinPoint, annotation);
-
-        @SuppressWarnings("unchecked")
-        Mono<Object> resultMono = (Mono<Object>) result;
-        StepVerifier.create(resultMono)
-                .expectNext("all good")
-                .verifyComplete();
+    void usesStrictThresholdAndRequiresAPositiveClassification() throws Throwable {
+        StepVerifier.create(screen(Mono.just("equal"), scored(0.85), 0.85))
+                .expectNext("equal").verifyComplete();
+        StepVerifier.create(screen(Mono.just("above"), scored(0.86), 0.85))
+                .expectErrorSatisfies(error -> assertThat(error).isInstanceOfSatisfying(
+                        SemanticFailureException.class, failure -> {
+                            assertThat(failure.getConfidenceScore()).isEqualTo(0.86);
+                            assertThat(failure.getPayloadSnippet()).isNull();
+                        })).verify();
+        StepVerifier.create(screen(Mono.just("healthy"),
+                        (body, context) -> Mono.just(new SemanticVerdict(0.98, false, null)), 0.85))
+                .expectNext("healthy").verifyComplete();
     }
 
     @Test
-    void tripsCircuitWhenAboveThreshold() throws Throwable {
-        JevEvaluationService jev = Mockito.mock(JevEvaluationService.class);
-        when(jev.evaluateSilentFailure(anyString())).thenReturn(Mono.just(0.97));
+    void usesGlobalThresholdUnlessAnnotationOverridesIt() throws Throwable {
+        properties.setThreshold(0.40);
+        StepVerifier.create(screen(Mono.just("classified"), scored(0.60), SemanticCircuitBreaker.INHERIT_THRESHOLD))
+                .verifyError(SemanticFailureException.class);
+        StepVerifier.create(screen(Mono.just("allowed"), scored(0.60), 0.70))
+                .expectNext("allowed").verifyComplete();
+    }
 
-        ReactiveSemanticCircuitBreakerAspect aspect =
-                new ReactiveSemanticCircuitBreakerAspect(jev, objectMapper);
+    @Test
+    void screensEachFluxItemAndPreservesUpstreamErrors() throws Throwable {
+        RuntimeException downstreamError = new RuntimeException("downstream failed");
+        Flux<?> result = (Flux<?>) intercept(Flux.just("good", Map.of("status", "ok"))
+                .concatWith(Mono.error(downstreamError)), (body, context) -> {
+            assertThat(context.operation()).isEqualTo("PaymentService.fetchStatus()");
+            assertThat(body).isIn("good", "{\"status\":\"ok\"}");
+            return Mono.just(SemanticVerdict.fromScore(0.1));
+        }, 0.85);
+        StepVerifier.create(result)
+                .assertNext(item -> assertThat(item).isEqualTo("good"))
+                .assertNext(item -> assertThat(item).isEqualTo(Map.of("status", "ok")))
+                .expectErrorSatisfies(error -> assertThat(error).isSameAs(downstreamError)).verify();
+    }
 
-        ProceedingJoinPoint joinPoint = Mockito.mock(ProceedingJoinPoint.class);
-        when(joinPoint.proceed()).thenReturn(Mono.just("{\"status\":\"ok but actually down for maintenance\"}"));
-        Signature signature = Mockito.mock(Signature.class);
-        when(joinPoint.getSignature()).thenReturn(signature);
+    @Test
+    void failsOpenOnAsynchronousErrorSynchronousErrorAndEmptyVerdict() throws Throwable {
+        StepVerifier.create(screen(Mono.just("keep"), (body, context) -> Mono.error(new IllegalStateException()), 0.85))
+                .expectNext("keep").verifyComplete();
+        StepVerifier.create(screen(Mono.just("keep"), (body, context) -> {
+                    throw new IllegalStateException();
+                }, 0.85))
+                .expectNext("keep").verifyComplete();
+        StepVerifier.create(screen(Mono.just("keep"), (body, context) -> Mono.empty(), 0.85))
+                .expectNext("keep").verifyComplete();
+    }
 
-        SemanticCircuitBreaker annotation = annotation(0.85);
+    @Test
+    void providerTimeoutDoesNotCountAsFailureButAConfirmedVerdictDoes() throws Throwable {
+        CircuitBreaker breaker = CircuitBreaker.ofDefaults("payments");
+        AtomicBoolean invoked = new AtomicBoolean();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        Mono<String> screened = screen(Mono.just("keep"), (body, context) -> {
+            invoked.set(true);
+            return Mono.<SemanticVerdict>never().doOnCancel(() -> cancelled.set(true));
+        }, 0.85);
+        assertThat(invoked).isFalse();
+        StepVerifier.withVirtualTime(() -> screened.transformDeferred(CircuitBreakerOperator.of(breaker)))
+                .expectSubscription()
+                .expectNoEvent(TIMEOUT.minusMillis(1))
+                .thenAwait(Duration.ofMillis(1))
+                .expectNext("keep").verifyComplete();
+        assertThat(invoked).isTrue();
+        assertThat(cancelled).isTrue();
+        assertThat(breaker.getMetrics().getNumberOfFailedCalls()).isZero();
 
-        Object result = aspect.around(joinPoint, annotation);
+        StepVerifier.create(screen(Mono.just("failure"), scored(0.99), 0.85)
+                        .transformDeferred(CircuitBreakerOperator.of(breaker)))
+                .verifyError(SemanticFailureException.class);
+        assertThat(breaker.getMetrics().getNumberOfFailedCalls()).isOne();
+    }
 
-        StepVerifier.create((Mono<?>) result)
-                .expectError(SemanticFailureException.class)
+    @Test
+    void failClosedReportsAnEvaluationErrorThatCanBeIgnoredByTheBreaker() throws Throwable {
+        var providerError = new SemanticFailureException(0.99, "provider error");
+        StepVerifier.create(screen(Mono.just("keep"), (body, context) -> Mono.error(providerError), 0.85))
+                .expectNext("keep").verifyComplete();
+
+        properties.setFailOpen(false);
+        CircuitBreaker breaker = CircuitBreaker.of("payments", CircuitBreakerConfig.custom()
+                .ignoreExceptions(SemanticEvaluationException.class).build());
+        StepVerifier.create(screen(Mono.just("failure"), (body, context) -> Mono.error(providerError), 0.85)
+                        .transformDeferred(CircuitBreakerOperator.of(breaker)))
+                .expectErrorSatisfies(error -> assertThat(error).isExactlyInstanceOf(SemanticEvaluationException.class)
+                        .hasNoCause().hasMessageContaining("SemanticFailureException"))
                 .verify();
+        assertThat(breaker.getMetrics().getNumberOfBufferedCalls()).isZero();
     }
 
-    private SemanticCircuitBreaker annotation(double threshold) {
-        return new SemanticCircuitBreaker() {
+    @Test
+    void fluxCancellationStopsTheActiveEvaluationAndDoesNotStartTheNext() throws Throwable {
+        AtomicInteger evaluations = new AtomicInteger();
+        AtomicBoolean sourceCancelled = new AtomicBoolean();
+        AtomicBoolean detectorCancelled = new AtomicBoolean();
+        Flux<String> source = Flux.just("first", "second")
+                .concatWith(Flux.never()).doOnCancel(() -> sourceCancelled.set(true));
+        Flux<?> screened = (Flux<?>) intercept(source, (body, context) -> {
+            assertThat(body).isEqualTo("first");
+            evaluations.incrementAndGet();
+            return Mono.<SemanticVerdict>never().doOnCancel(() -> detectorCancelled.set(true));
+        }, 0.85);
+
+        StepVerifier.create(screened)
+                .then(() -> assertThat(evaluations).hasValue(1))
+                .thenCancel()
+                .verify(Duration.ofSeconds(5));
+        assertThat(sourceCancelled).isTrue();
+        assertThat(detectorCancelled).isTrue();
+        assertThat(evaluations).hasValue(1);
+    }
+
+    @Test
+    void payloadSizeLimitCountsUtf8BytesAndNeverCallsTheDetectorForOversizedItems() throws Throwable {
+        properties.setMaxPayloadSize(DataSize.ofBytes(2));
+        AtomicInteger evaluations = new AtomicInteger();
+        SemanticFailureDetector detector = (body, context) -> {
+            evaluations.incrementAndGet();
+            return Mono.just(SemanticVerdict.fromScore(0));
+        };
+
+        StepVerifier.create(screen(Mono.just("é"), detector, 0.85)).expectNext("é").verifyComplete();
+        StepVerifier.create(screen(Mono.just("€"), detector, 0.85)).expectNext("€").verifyComplete();
+        properties.setFailOpen(false);
+        StepVerifier.create(screen(Mono.just("€"), detector, 0.85))
+                .expectErrorSatisfies(error -> assertThat(error).isExactlyInstanceOf(SemanticEvaluationException.class)
+                        .hasMessageContaining("PayloadTooLargeException").hasNoCause())
+                .verify();
+        assertThat(evaluations).hasValue(1);
+
+        properties.setMaxPayloadSize(DataSize.ofBytes(0));
+        StepVerifier.create(screen(Mono.just("€"), detector, 0.85)).expectNext("€").verifyComplete();
+        assertThat(evaluations).hasValue(2);
+    }
+
+    private SemanticFailureDetector scored(double score) {
+        return (body, context) -> Mono.just(SemanticVerdict.fromScore(score));
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> Mono<T> screen(Mono<T> input, SemanticFailureDetector detector, double threshold) throws Throwable {
+        return (Mono<T>) intercept(input, detector, threshold);
+    }
+
+    private Object intercept(Object input, SemanticFailureDetector detector, double threshold) throws Throwable {
+        var aspect = new ReactiveSemanticCircuitBreakerAspect(detector, new ObjectMapper(), properties, TIMEOUT);
+        ProceedingJoinPoint joinPoint = mock(ProceedingJoinPoint.class);
+        Signature signature = mock(Signature.class);
+        when(signature.toLongString()).thenReturn("PaymentService.fetchStatus()");
+        when(joinPoint.getSignature()).thenReturn(signature);
+        when(joinPoint.proceed()).thenReturn(input);
+        return aspect.around(joinPoint, new SemanticCircuitBreaker() {
             @Override
             public double confidenceThreshold() {
                 return threshold;
             }
 
             @Override
-            public Class<? extends java.lang.annotation.Annotation> annotationType() {
+            public Class<? extends Annotation> annotationType() {
                 return SemanticCircuitBreaker.class;
             }
-        };
+        });
     }
 }

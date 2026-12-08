@@ -1,0 +1,10 @@
+server:
+  address: 127.0.0.1
+  port: 8080
+
+example:
+  downstream-base-url: http://127.0.0.1:${server.port}
+
+resilience:
+  semantic:
+    provider: heuristic # no credentials; see the README for real models

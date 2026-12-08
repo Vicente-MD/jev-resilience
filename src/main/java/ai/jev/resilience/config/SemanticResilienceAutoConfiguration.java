@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+
+package ai.jev.resilience.config;
+
+import ai.jev.resilience.aop.ReactiveSemanticCircuitBreakerAspect;
+import ai.jev.resilience.detector.SemanticFailureDetector;
+import ai.jev.resilience.spi.SemanticDetectorProvider;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.EnableAspectJAutoProxy;
+
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Selects a provider and configures reactive interception. */
+@AutoConfiguration
+@EnableAspectJAutoProxy
+@EnableConfigurationProperties(SemanticResilienceProperties.class)
+public class SemanticResilienceAutoConfiguration {
+    @Bean
+    @ConditionalOnMissingBean
+    ReactiveSemanticCircuitBreakerAspect reactiveSemanticCircuitBreakerAspect(
+            List<SemanticDetectorProvider> providers, SemanticResilienceProperties properties, ObjectMapper mapper) {
+        Map<String, SemanticDetectorProvider> byId = new HashMap<>();
+        for (SemanticDetectorProvider provider : providers) {
+            if (byId.putIfAbsent(provider.id(), provider) != null) {
+                throw new IllegalStateException("Duplicate semantic detector provider: " + provider.id());
+            }
+        }
+        SemanticDetectorProvider provider = byId.get(properties.getProvider());
+        if (provider == null) {
+            throw new IllegalStateException("Unknown semantic detector provider: " + properties.getProvider()
+                    + ". Available providers: " + byId.keySet());
+        }
+        Duration timeout = properties.getTimeout() == null ? provider.defaultTimeout() : properties.getTimeout();
+        if (timeout.isZero() || timeout.isNegative()) {
+            throw new IllegalArgumentException("resilience.semantic.timeout must be positive");
+        }
+        double threshold = properties.getThreshold();
+        if (!Double.isFinite(threshold) || threshold < 0 || threshold > 1) {
+            throw new IllegalArgumentException("resilience.semantic.threshold must be between 0 and 1");
+        }
+        if (properties.getMaxPayloadSize().isNegative()) {
+            throw new IllegalArgumentException("resilience.semantic.max-payload-size must be zero or positive");
+        }
+        SemanticFailureDetector detector = provider.create();
+        return new ReactiveSemanticCircuitBreakerAspect(detector, mapper, properties, timeout);
+    }
+}

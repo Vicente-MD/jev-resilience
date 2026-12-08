@@ -1,15 +1,46 @@
-spring:
-  application:
-    name: my-reactive-service
-
-# TypeSafe Jev configuration — powers @SemanticCircuitBreaker
-typesafe:
-  jev:
-    api-key: ${TYPESAFE_API_KEY}        # required; from https://console.typesafe.ai/settings/keys
-    base-url: https://api.typesafe.ai   # optional, this is the default
-    model: jev-latest                   # optional, this is the default
-    timeout: 750ms                      # optional, WebClient call timeout
-    question-key: is_silent_failure     # optional, key used in the Jev request/response
-    instructions: >
-      Does this payload represent a silent failure, a maintenance window,
-      or an error state disguised as a success?
+resilience:
+  semantic:
+    # jev, liquid, cloudflare, microsoft, fastino, perplexity, openai, openrouter, ollama, custom, heuristic, mock
+    provider: heuristic
+    threshold: 0.85
+    fail-open: true
+    max-payload-size: 32KB
+    include-payload-in-exception: false
+    # timeout: 750ms # per item; unset uses the provider default
+    providers:
+      jev:
+        api-key: ${JEV_API_KEY:${TYPESAFE_API_KEY:}}
+        model: jev-latest
+      liquid:
+        api-key: ${LIQUID_API_KEY:}
+        model: d1.2 # or d1.2-ultra
+      cloudflare:
+        api-key: ${CLOUDFLARE_API_TOKEN:}
+        account-id: ${CLOUDFLARE_ACCOUNT_ID:}
+        model: '@cf/cloudflare/clef-flash' # or @cf/cloudflare/clef
+      microsoft:
+        api-key: ${AZURE_API_KEY:}
+        base-url: ${AZURE_FOUNDRY_ENDPOINT:}
+        model: ${AZURE_DECISION_DEPLOYMENT:}
+      fastino:
+        api-key: ${FASTINO_API_KEY:}
+        model: fastino/GLiDE
+      perplexity:
+        api-key: ${PERPLEXITY_API_KEY:}
+        model: pplx-decider-flash-v1.3 # or pplx-decider-v1.3
+      openai:
+        api-key: ${OPENAI_API_KEY:}
+        model: gpt-6-luna
+      openrouter:
+        api-key: ${OPENROUTER_API_KEY:}
+        model: typesafe/jev-1.14
+      ollama:
+        base-url: http://localhost:11434
+        model: nimble
+      custom:
+        base-url: ${DETECTOR_ENDPOINT:}
+        api-key: ${DETECTOR_API_KEY:}
+        request-template: '{"body":"{{responseBody}}"}'
+        score-pointer: /score
+      mock:
+        score: 0
