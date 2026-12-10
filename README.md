@@ -14,7 +14,8 @@ Pair the detector with Resilience4j to stop calls to a failing dependency.
 
 [Try the payment demo without an API key](#five-minute-quick-start) ·
 [Documentation](https://semantic-resilience.vicentemd.com.br/en/) ·
-[Share feedback](https://github.com/Vicente-MD/jev-resilience/issues/new/choose)
+[Share demo feedback](https://github.com/Vicente-MD/jev-resilience/discussions/1) ·
+[Find a first contribution](https://github.com/Vicente-MD/jev-resilience/contribute)
 
 | | What your application sees |
 | --- | --- |

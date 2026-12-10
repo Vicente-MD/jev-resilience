@@ -2,6 +2,11 @@
 
 Read the [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
 
+If you are new to the project, try the [payment demo](README.md#five-minute-quick-start)
+and [share how it went](https://github.com/Vicente-MD/jev-resilience/discussions/1).
+See [good first issues](https://github.com/Vicente-MD/jev-resilience/contribute)
+for scoped changes you can pick up without any provider credentials.
+
 ## Set up and test
 
 Install Git and JDK 17 or later. The Maven Wrapper downloads Maven on its first
