@@ -1,4 +1,4 @@
-# jev-resilience
+# Semantic Resilience (jev-resilience)
 
 [![Java 17+](https://img.shields.io/badge/Java-17%2B-blue.svg)](https://www.oracle.com/java/)
 [![Spring Boot 3.x](https://img.shields.io/badge/Spring%20Boot-3.x-brightgreen.svg)](https://spring.io/projects/spring-boot)
@@ -11,6 +11,10 @@ Model providers answer a single typed yes/no question with a probability of a
 silent failure. You can also run the starter with a local heuristic or mock.
 
 Pair the detector with Resilience4j to stop calls to a failing dependency.
+
+[Try the payment demo without an API key](#five-minute-quick-start) ·
+[Documentation](https://semantic-resilience.vicentemd.com.br/en/) ·
+[Share feedback](https://github.com/Vicente-MD/jev-resilience/issues/new/choose)
 
 | | What your application sees |
 | --- | --- |
@@ -35,12 +39,12 @@ provider. Resilience4j's Boot integration is tested on Boot 3.
 
 ## Five-minute quick start
 
-From the repository root with JDK 17+, build the starter and run the payment
-demo. The Maven Wrapper downloads Maven on first use. The demo uses the local
-heuristic provider and needs no credentials.
+Clone the repository and run the payment demo with JDK 17 or later. The example
+downloads the published starter from JitPack and uses a local heuristic.
 
 ```bash
-./mvnw install
+git clone https://github.com/Vicente-MD/jev-resilience.git
+cd jev-resilience
 ./mvnw -f examples/payment-service/pom.xml spring-boot:run
 ```
 
@@ -55,6 +59,9 @@ The first route returns HTTP 200 with an error body. The second goes through
 the annotated `PaymentService`; its controller maps the semantic failure to
 HTTP 503. The settings are in the example's
 [application.yml](examples/payment-service/src/main/resources/application.yml).
+
+To try changes to the starter itself, run `./mvnw install` before starting the
+example. Maven will use your locally installed build when the versions match.
 
 If port 8080 is taken, pick another one and use it in both `curl` commands:
 
@@ -76,9 +83,7 @@ ollama pull nimble
 
 ### Add it to your app
 
-Add the JitPack repository and dependency to your POM. JitPack serves a version
-once its Git tag exists. Until `0.2.0` is tagged, run `./mvnw install` from this
-checkout and use the same coordinates.
+Add the JitPack repository and the published `0.2.0` dependency to your POM.
 
 ```xml
 <repositories>
@@ -97,7 +102,9 @@ checkout and use the same coordinates.
 </dependencies>
 ```
 
-Select a provider in `application.yml`. Start locally with:
+Select a provider in `application.yml`. The default provider is Jev. Without a
+Jev key, the default fail-open setup logs a startup warning and passes responses
+through unscreened. Start locally with the heuristic to screen without a key.
 
 ```yaml
 resilience:
