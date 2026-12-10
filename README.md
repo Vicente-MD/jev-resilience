@@ -103,6 +103,25 @@ Add the JitPack repository and the published `0.2.0` dependency to your POM.
 </dependencies>
 ```
 
+For Gradle Kotlin DSL, add this to your Spring Boot WebFlux app's
+`build.gradle.kts`. The content filter sends only this starter's group to
+JitPack; other dependencies keep using your usual repositories.
+
+```kotlin
+repositories {
+    mavenCentral()
+    maven("https://jitpack.io") {
+        content {
+            includeGroup("com.github.vicente-md")
+        }
+    }
+}
+
+dependencies {
+    implementation("com.github.vicente-md:jev-resilience:0.2.0")
+}
+```
+
 Select a provider in `application.yml`. The default provider is Jev. Without a
 Jev key, the default fail-open setup logs a startup warning and passes responses
 through unscreened. Start locally with the heuristic to screen without a key.
@@ -114,6 +133,11 @@ resilience:
     threshold: 0.85
     fail-open: true
 ```
+
+To check the local setup, have an annotated Spring bean emit a synthetic
+`Payment system under maintenance` response. With the heuristic provider,
+the publisher emits `SemanticFailureException` instead of passing that
+response downstream. No provider key or external call is needed.
 
 Annotate a Spring bean's public reactive method, then call it through its
 Spring proxy from another bean:
