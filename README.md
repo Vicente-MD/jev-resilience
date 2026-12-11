@@ -61,6 +61,16 @@ the annotated `PaymentService`; its controller maps the semantic failure to
 HTTP 503. The settings are in the example's
 [application.yml](examples/payment-service/src/main/resources/application.yml).
 
+The [JUnit 5 example](examples/payment-service/src/test/java/ai/jev/examples/payment/PaymentServiceTest.java)
+uses a loopback stub and the local heuristic to check three HTTP 200 responses.
+Settlement and a limit decline reach the caller as response bodies. A maintenance
+error raises `SemanticFailureException`. Run the test from the repository root
+with JDK 17 or later.
+
+```bash
+./mvnw -f examples/payment-service/pom.xml test
+```
+
 To try changes to the starter itself, run `./mvnw install` before starting the
 example. Maven will use your locally installed build when the versions match.
 
