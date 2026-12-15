@@ -1,0 +1,63 @@
+
+{
+  "hints": [
+    {
+      "name": "resilience.semantic.provider",
+      "values": [
+        {
+          "value": "jev",
+          "description": "TypeSafe Jev semantic failure detection provider."
+        },
+        {
+          "value": "liquid",
+          "description": "Liquid AI System One decision provider."
+        },
+        {
+          "value": "fastino",
+          "description": "Fastino System One decision provider."
+        },
+        {
+          "value": "perplexity",
+          "description": "Perplexity decision provider."
+        },
+        {
+          "value": "microsoft",
+          "description": "Microsoft System One decision provider."
+        },
+        {
+          "value": "openrouter",
+          "description": "OpenRouter decision provider."
+        },
+        {
+          "value": "ollama",
+          "description": "Locally hosted decision provider using Ollama."
+        },
+        {
+          "value": "cloudflare",
+          "description": "Cloudflare Workers AI decision provider."
+        },
+        {
+          "value": "openai",
+          "description": "OpenAI Decisions API provider."
+        },
+        {
+          "value": "custom",
+          "description": "Configurable custom HTTP detection provider."
+        },
+        {
+          "value": "heuristic",
+          "description": "Local pattern-based failure detection without an API key."
+        },
+        {
+          "value": "mock",
+          "description": "Fixed-score detector for testing without an API key."
+        }
+      ],
+      "providers": [
+        {
+          "name": "any"
+        }
+      ]
+    }
+  ]
+}
