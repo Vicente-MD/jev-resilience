@@ -24,6 +24,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
+import reactor.test.StepVerifierOptions;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -287,6 +288,41 @@ class SemanticProvidersIntegrationTest {
                         assertThat(body.at("/inputs/1").textValue()).contains("PaymentService", "fetchStatus");
                         assertThat(body.path("version").intValue()).isEqualTo(2);
                         expectSuccess(service);
+                    });
+        }
+    }
+
+    @Test
+    void invalidCustomVerdictsAreEvaluationErrorsEvenWithHighScores() throws IOException {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            String[] invalidVerdicts = {
+                    "{\"score\":\"0.99\",\"failure\":true}",
+                    "{\"score\":1.1,\"failure\":true}",
+                    "{\"score\":0.99}",
+                    "{\"score\":0.99,\"failure\":\"true\"}",
+                    "{\"score\":0.99,\"failure\":true,\"reason\":42}"
+            };
+            for (String verdict : invalidVerdicts) {
+                json(server, verdict);
+            }
+            json(server, "{\"score\":0.99,\"failure\":true}");
+            runner.withPropertyValues(
+                    "resilience.semantic.provider=custom",
+                    "resilience.semantic.timeout=5s",
+                    "resilience.semantic.fail-open=false",
+                    "resilience.semantic.providers.custom.base-url=" + server.url("/classify"),
+                    "resilience.semantic.providers.custom.failure-pointer=/failure",
+                    "resilience.semantic.providers.custom.reason-pointer=/reason")
+                    .run(context -> {
+                        PaymentService service = context.getBean(PaymentService.class);
+                        for (String verdict : invalidVerdicts) {
+                            var options = StepVerifierOptions.create().scenarioName(verdict);
+                            StepVerifier.create(service.fetchStatus(), options)
+                                    .expectError(SemanticEvaluationException.class)
+                                    .verify(TEST_TIMEOUT);
+                        }
+                        expectFailure(service);
                     });
         }
     }
