@@ -23,6 +23,7 @@ import reactor.test.StepVerifier;
 
 import java.lang.annotation.Annotation;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -144,6 +145,24 @@ class ReactiveSemanticCircuitBreakerAspectTest {
                         .hasNoCause().hasMessageContaining("SemanticFailureException"))
                 .verify();
         assertThat(breaker.getMetrics().getNumberOfBufferedCalls()).isZero();
+    }
+
+    @Test
+    void failOpenPassesThroughOneItemAndStillScreensTheNext() throws Throwable {
+        var evaluated = new ArrayList<String>();
+        Flux<?> screened = (Flux<?>) intercept(Flux.just("unknown", "maintenance", "later"), (body, context) -> {
+            evaluated.add(body);
+            if (body.equals("unknown")) {
+                return Mono.error(new IllegalStateException("detector unavailable"));
+            }
+            return Mono.just(SemanticVerdict.fromScore(0.99));
+        }, 0.85);
+
+        StepVerifier.create(screened)
+                .assertNext(item -> assertThat(item).isEqualTo("unknown"))
+                .expectError(SemanticFailureException.class)
+                .verify(Duration.ofSeconds(5));
+        assertThat(evaluated).containsExactly("unknown", "maintenance");
     }
 
     @Test
