@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ReactiveSemanticCircuitBreakerAspectTest {
@@ -72,6 +73,23 @@ class ReactiveSemanticCircuitBreakerAspectTest {
                 .assertNext(item -> assertThat(item).isEqualTo("good"))
                 .assertNext(item -> assertThat(item).isEqualTo(Map.of("status", "ok")))
                 .expectErrorSatisfies(error -> assertThat(error).isSameAs(downstreamError)).verify();
+    }
+
+    @Test
+    void skipsDetectorForEmptyMono() throws Throwable {
+        SemanticFailureDetector detector = mock(SemanticFailureDetector.class);
+
+        StepVerifier.create(screen(Mono.empty(), detector, 0.85)).verifyComplete();
+        verifyNoInteractions(detector);
+    }
+
+    @Test
+    void skipsDetectorForEmptyFlux() throws Throwable {
+        SemanticFailureDetector detector = mock(SemanticFailureDetector.class);
+
+        Flux<?> result = (Flux<?>) intercept(Flux.empty(), detector, 0.85);
+        StepVerifier.create(result).verifyComplete();
+        verifyNoInteractions(detector);
     }
 
     @Test
