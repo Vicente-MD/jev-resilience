@@ -429,6 +429,28 @@ wire formats.
 | `resilience.semantic.providers.heuristic.patterns` | Case-insensitive patterns for the words `error`, `exception`, `failed` (ignored as JSON keys with empty values such as `"error": null`), the phrase `under maintenance`, and Java-style stack frames. A match scores 1, otherwise 0. This is a crude keyword check: a healthy body that mentions these words will match. Set a YAML list to replace the defaults. |
 | `resilience.semantic.providers.mock.score` | `0`. Set a number from 0 to 1. |
 
+For example, configure custom `patterns` in `application.yml` to match a vendor-specific outage marker alongside maintenance phrasing:
+
+```yaml
+resilience:
+  semantic:
+    provider: heuristic
+    providers:
+      heuristic:
+        patterns:
+          - "SERVICE_OFFLINE"
+          - "under maintenance"
+```
+
+Setting `patterns` supplies a custom list that **replaces** the built-in defaults rather than appending to them. [HeuristicDetector](src/main/java/ai/jev/resilience/provider/HeuristicDetector.java) compiles each entry as a case-insensitive regular expression (`Pattern.CASE_INSENSITIVE | Pattern.MULTILINE`) and searches the response body text. Because entries are regular expressions, escape regex metacharacters (such as `.`, `?`, `+`, `*`, `(`, `)`, `[`, or `|`) when matching literal characters.
+
+With the two patterns above:
+
+- A body containing `SERVICE_OFFLINE` (for example, `{"status":"SERVICE_OFFLINE","message":"Gateway unreachable"}`) matches and raises `SemanticFailureException`.
+- A legitimate business rejection such as `{"status":"declined","message":"Insufficient funds"}` matches neither pattern and passes through unflagged. (This `Insufficient funds` payload is an illustrative example, not a response separately tested in the payment demo.)
+
+In local verification against the keyless payment demo (`{"status":"error","message":"Payment system under maintenance"}`), the fake downstream endpoint returned HTTP 200 in both runs. With both `"SERVICE_OFFLINE"` and `"under maintenance"` configured, the screened `/payments/demo` endpoint returned HTTP 503; with only `"SERVICE_OFFLINE"` configured, `/payments/demo` returned HTTP 200 for the maintenance response because the custom list replaced the default patterns.
+
 ## Add a provider
 
 Implement `SemanticFailureDetector` with
