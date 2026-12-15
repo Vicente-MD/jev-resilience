@@ -105,7 +105,6 @@ If a response passes through unchanged when you expect it to be screened, check 
 **Verify the keyless payment demo:** Start the demo with the heuristic
 provider, then run the two `curl` commands from the quick start
 in a second terminal:
-from the quick start in a second terminal:
 
 | Endpoint | Observed HTTP status | Result |
 | --- | --- | --- |
