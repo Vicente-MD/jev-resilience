@@ -100,12 +100,7 @@ If a response passes through unchanged when you expect it to be screened, check 
 
 - **The annotation appears to have no effect:** Ensure the annotated public `Mono` or `Flux` method is called through its Spring proxy from another bean. Self-invocation within the same bean bypasses Spring AOP.
 
-<<<<<<< HEAD
 - **Detector timeouts versus semantic failures:** A `SemanticFailureException` indicates that the detector identified a failure above the configured threshold. A timeout or provider error is an evaluation error, not a semantic failure. With `fail-open: true` (the default), the original item passes through when evaluation fails. Set `fail-open: false` to emit `SemanticEvaluationException` instead. See [Count failures with Resilience4j](#count-failures-with-resilience4j) and [Configuration reference](#configuration-reference) for details.
-=======
-- **Detector timeouts versus semantic failures:** A `SemanticFailureException` indicates that the detector identified a failure above the configured threshold. A timeout or provider error is an evaluation error, not a semantic failure. With `fail-open: true` (the default), the original item passes through when evaluation fails. Set `fail-open: false` to emit `SemanticEvaluationException` instead. See [Count failures with Resilience4j](#count-failures-with-resilience4j)
-and [Configuration reference](#configuration-reference) for details.
->>>>>>> 660ab51af8cc20b30ace3eb0779f6488de8e6f29
 
 **Verify the keyless payment demo:** Start the demo with the heuristic
 provider, then run the two `curl` commands from the quick start
