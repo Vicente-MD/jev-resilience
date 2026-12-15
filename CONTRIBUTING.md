@@ -53,11 +53,36 @@ provider contracts against a local mock server, including malformed responses.
 
 ## Open a pull request
 
-1. Fork the repository and create a branch from `main`.
+1. Fork the repository, sync your fork's `main` branch, and create a short-lived
+   descriptive branch from up-to-date `main`:
+
+```bash
+git clone https://github.com/<your-account>/jev-resilience.git
+cd jev-resilience
+git remote add upstream https://github.com/Vicente-MD/jev-resilience.git
+git fetch upstream
+git switch main
+git merge --ff-only upstream/main
+git switch -c test/empty-publisher
+```
+
 2. Add or update tests and documentation for the behavior you change.
 3. Run `./mvnw clean verify` and check the diff for secrets or unrelated changes.
-4. Open a pull request against `main` with the reason for the change, test
-   results, and any configuration or migration impact. Link related issues.
+4. Commit with a short, clear subject and push the branch to your fork (for
+   example using an optional prefix such as `test:`, `docs:`, or `fix:` —
+   these are suggestions to keep history readable, not enforced rules):
+
+```bash
+git add <changed-files>
+git commit -m "test: cover empty publisher handling"
+git push -u origin test/empty-publisher
+```
+
+5. Open a pull request against `Vicente-MD/jev-resilience` `main` using a clear
+   title (for example `test: cover empty publisher handling`), describe the
+   reason for the change and test results, and include `Closes #<number>` (such
+   as `Closes #16`) in the PR description to link the issue automatically.
+6. CI runs the Maven build on Java 17 and Java 21 (`./mvnw --batch-mode --no-transfer-progress clean verify`). Keep an eye on those checks and follow up on any review conversations on the PR.
 
 ## Report an issue
 
