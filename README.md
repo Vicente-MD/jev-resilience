@@ -44,7 +44,7 @@ Clone the repository and run the payment demo with JDK 17 or later. The example
 downloads the published starter from JitPack and uses a local heuristic.
 
 ```bash
-git clone https://github.com/Vicente-MD/jev-resilience.git
+git clone [https://github.com/Vicente-MD/jev-resilience.git](https://github.com/Vicente-MD/jev-resilience.git)
 cd jev-resilience
 ./mvnw -f examples/payment-service/pom.xml spring-boot:run
 ```
@@ -53,6 +53,8 @@ In a second terminal:
 
 ```bash
 curl -i http://127.0.0.1:8080/fake-downstream/payments/demo
+curl -i http://127.0.0.1:8080/payments/settled
+curl -i http://127.0.0.1:8080/payments/declined
 curl -i http://127.0.0.1:8080/payments/demo
 ```
 
