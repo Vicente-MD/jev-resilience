@@ -37,6 +37,30 @@ class SemanticConfigValidationTest {
     }
 
     @Test
+    void invalidHeuristicPatternFailsStartupNamingItsIndex() {
+        runner.withPropertyValues(
+                "resilience.semantic.provider=heuristic",
+                "resilience.semantic.providers.heuristic.patterns[0]=valid failure",
+                "resilience.semantic.providers.heuristic.patterns[1]=[invalid(")
+            .run(context -> {
+                assertThat(context).hasFailed();
+                assertThat(context).getFailure()
+                        .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                        .getRootCause()
+                        .hasMessageContaining(
+                                "resilience.semantic.providers.heuristic.patterns[1]")
+                        .hasMessageNotContaining("[invalid(");
+            });
+    }
+
+    @Test
+    void mockProviderDoesNotCompileHeuristicPatterns() {
+        runner.withPropertyValues(
+                "resilience.semantic.providers.heuristic.patterns[0]=[invalid(")
+            .run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @Test
     void zeroMaxPayloadSizeDisablesLimitAndStartsCleanly() {
         runner.withPropertyValues("resilience.semantic.max-payload-size=0B").run(context -> {
             assertThat(context).hasNotFailed();
