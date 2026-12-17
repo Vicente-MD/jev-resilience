@@ -166,6 +166,25 @@ class ReactiveSemanticCircuitBreakerAspectTest {
     }
 
     @Test
+    void failClosedFluxStopsAtFirstDetectorError() throws Throwable {
+        properties.setFailOpen(false);
+        var evaluated = new ArrayList<String>();
+        Flux<?> screened = (Flux<?>) intercept(Flux.just("ok", "unknown", "later"), (body, context) -> {
+            evaluated.add(body);
+            if (body.equals("unknown")) {
+                return Mono.error(new IllegalStateException("detector unavailable"));
+            }
+            return Mono.just(SemanticVerdict.fromScore(0.1));
+        }, 0.85);
+
+        StepVerifier.create(screened)
+                .assertNext(item -> assertThat(item).isEqualTo("ok"))
+                .expectError(SemanticEvaluationException.class)
+                .verify(Duration.ofSeconds(5));
+        assertThat(evaluated).containsExactly("ok", "unknown");
+    }
+
+    @Test
     void fluxCancellationStopsTheActiveEvaluationAndDoesNotStartTheNext() throws Throwable {
         AtomicInteger evaluations = new AtomicInteger();
         AtomicBoolean sourceCancelled = new AtomicBoolean();
