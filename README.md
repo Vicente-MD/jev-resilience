@@ -53,13 +53,16 @@ In a second terminal:
 
 ```bash
 curl -i http://127.0.0.1:8080/fake-downstream/payments/demo
+curl -i http://127.0.0.1:8080/payments/settled
+curl -i http://127.0.0.1:8080/payments/declined
 curl -i http://127.0.0.1:8080/payments/demo
 ```
 
-The first route returns HTTP 200 with an error body. The second goes through
-the annotated `PaymentService`; its controller maps the semantic failure to
-HTTP 503. The settings are in the example's
-[application.yml](examples/payment-service/src/main/resources/application.yml).
+The simulated downstream returns HTTP 200 with a maintenance message. Both
+/payments/settled and /payments/declined return HTTP 200. A limit decline is a
+valid business outcome. Only /payments/demo maps the maintenance failure to HTTP
+503. The settings are in the example's
+     [application.yml](examples/payment-service/src/main/resources/application.yml).
 
 The [JUnit 5 example](examples/payment-service/src/test/java/ai/jev/examples/payment/PaymentServiceTest.java)
 uses a loopback stub and the local heuristic to check three HTTP 200 responses.
@@ -74,7 +77,7 @@ with JDK 17 or later.
 To try changes to the starter itself, run `./mvnw install` before starting the
 example. Maven will use your locally installed build when the versions match.
 
-If port 8080 is taken, pick another one and use it in both `curl` commands:
+If port 8080 is taken, pick another one and use it in all four `curl` commands:
 
 ```bash
 ./mvnw -f examples/payment-service/pom.xml spring-boot:run -Dspring-boot.run.arguments=--server.port=18080
@@ -103,12 +106,14 @@ If a response passes through unchanged when you expect it to be screened, check 
 - **Detector timeouts versus semantic failures:** A `SemanticFailureException` indicates that the detector identified a failure above the configured threshold. A timeout or provider error is an evaluation error, not a semantic failure. With `fail-open: true` (the default), the original item passes through when evaluation fails. Set `fail-open: false` to emit `SemanticEvaluationException` instead. See [Count failures with Resilience4j](#count-failures-with-resilience4j) and [Configuration reference](#configuration-reference) for details.
 
 **Verify the keyless payment demo:** Start the demo with the heuristic
-provider, then run the two `curl` commands from the quick start
+provider, then run the first and last `curl` commands from the quick start
 in a second terminal:
 
 | Endpoint | Observed HTTP status | Result |
 | --- | --- | --- |
 | `/fake-downstream/payments/demo` | `200 OK` | Returns a maintenance error payload. |
+| `/payments/settled` | `200 OK` | Returns the settled payment payload. |
+| `/payments/declined` | `200 OK` | Returns the business decline (`LIMIT_EXCEEDED`) payload. |
 | `/payments/demo` | `503 Service Unavailable` | Semantic failure is detected and mapped to HTTP 503. |
 
 These results were verified locally using the keyless heuristic configuration.
@@ -471,17 +476,17 @@ import org.springframework.context.annotation.Bean;
 
 @Bean
 SemanticDetectorProvider internalClassifier(InternalDetector detector) {
-    return new SemanticDetectorProvider() {
-        @Override
-        public String id() {
-            return "internal";
-        }
+  return new SemanticDetectorProvider() {
+    @Override
+    public String id() {
+      return "internal";
+    }
 
-        @Override
-        public SemanticFailureDetector create() {
-            return detector;
-        }
-    };
+    @Override
+    public SemanticFailureDetector create() {
+      return detector;
+    }
+  };
 }
 ```
 
