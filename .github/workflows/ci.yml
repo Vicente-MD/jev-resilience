@@ -23,3 +23,7 @@ jobs:
           java-version: ${{ matrix.java }}
           cache: maven
       - run: ./mvnw --batch-mode --no-transfer-progress clean verify
+      - name: Install starter from this checkout
+        run: ./mvnw --batch-mode --no-transfer-progress install -DskipTests
+      - name: Run payment example tests
+        run: ./mvnw --batch-mode --no-transfer-progress -f examples/payment-service/pom.xml test
