@@ -49,7 +49,15 @@ cd jev-resilience
 ./mvnw -f examples/payment-service/pom.xml spring-boot:run
 ```
 
-In a second terminal:
+From the repository root in a second terminal, run the demo check.
+
+```bash
+sh examples/payment-service/check-demo.sh
+```
+
+It reports the expected and actual HTTP status for each of the four routes and
+exits with status 1 if any request fails or returns an unexpected status.
+To inspect the response headers and bodies, run these commands.
 
 ```bash
 curl -i http://127.0.0.1:8080/fake-downstream/payments/demo
@@ -77,10 +85,15 @@ with JDK 17 or later.
 To try changes to the starter itself, run `./mvnw install` before starting the
 example. Maven will use your locally installed build when the versions match.
 
-If port 8080 is taken, pick another one and use it in all four `curl` commands:
+If port 8080 is taken, start the demo on another port and pass that port to the
+check script. Use the same port in all four manual `curl` commands.
 
 ```bash
 ./mvnw -f examples/payment-service/pom.xml spring-boot:run -Dspring-boot.run.arguments=--server.port=18080
+```
+
+```bash
+sh examples/payment-service/check-demo.sh 18080
 ```
 
 To try a real model for free, run a decision model with
@@ -97,7 +110,8 @@ ollama pull nimble
 
 ### Troubleshooting checklist
 
-If a response passes through unchanged when you expect it to be screened, check the following:
+If a response passes through when you expect screening, or a valid payment
+outcome is rejected, check the following.
 
 - **Responses pass through without screening:** Check `resilience.semantic.provider`. For the keyless demo, explicitly set it to `heuristic`. The default `jev` provider requires an API key; without one, the default fail-open configuration logs a startup warning and passes responses through unscreened.
 
@@ -106,10 +120,12 @@ If a response passes through unchanged when you expect it to be screened, check 
 - **Detector timeouts versus semantic failures:** A `SemanticFailureException` indicates that the detector identified a failure above the configured threshold. A timeout or provider error is an evaluation error, not a semantic failure. With `fail-open: true` (the default), the original item passes through when evaluation fails. Set `fail-open: false` to emit `SemanticEvaluationException` instead. See [Count failures with Resilience4j](#count-failures-with-resilience4j) and [Configuration reference](#configuration-reference) for details.
 
 **Verify the keyless payment demo:** Start the demo with the heuristic
-provider, then run the first and last `curl` commands from the quick start
-in a second terminal:
+provider, then run `sh examples/payment-service/check-demo.sh` in a second
+terminal. Compare the results for all four routes with the expected statuses
+below. If either `/payments/settled` or `/payments/declined` returns HTTP 503,
+check that the demo is using the heuristic provider.
 
-| Endpoint | Observed HTTP status | Result |
+| Endpoint | Expected HTTP status | Result |
 | --- | --- | --- |
 | `/fake-downstream/payments/demo` | `200 OK` | Returns a maintenance error payload. |
 | `/payments/settled` | `200 OK` | Returns the settled payment payload. |

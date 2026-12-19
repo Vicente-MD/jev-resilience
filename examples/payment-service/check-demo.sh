@@ -21,4 +21,6 @@ check_status() {
 result=0
 check_status /fake-downstream/payments/demo 200 || result=1
 check_status /payments/demo 503 || result=1
+check_status /payments/settled 200 || result=1
+check_status /payments/declined 200 || result=1
 exit "$result"
