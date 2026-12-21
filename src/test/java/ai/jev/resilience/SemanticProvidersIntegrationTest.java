@@ -37,6 +37,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SemanticProvidersIntegrationTest {
     private static final String BODY = "{\"status\":\"ok\",\"message\":\"System under maintenance\"}";
     private static final Duration TEST_TIMEOUT = Duration.ofSeconds(10);
+    private static final String CUSTOM_TEMPLATE =
+            "{\"inputs\":[\"{{responseBody}}\",\"{{operation}}\"],\"version\":2}";
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(TestApplication.class);
 
@@ -272,8 +274,7 @@ class SemanticProvidersIntegrationTest {
                     "resilience.semantic.providers.custom.base-url=" + server.url("/classify?format=json"),
                     "resilience.semantic.providers.custom.api-key=test-placeholder",
                     "resilience.semantic.providers.custom.api-key-header=X-Api-Key",
-                    "resilience.semantic.providers.custom.request-template="
-                            + "{\"inputs\":[\"{{responseBody}}\",\"{{operation}}\"],\"version\":2}",
+                    "resilience.semantic.providers.custom.request-template=" + CUSTOM_TEMPLATE,
                     "resilience.semantic.providers.custom.score-pointer=/results/0/confidence",
                     "resilience.semantic.providers.custom.failure-pointer=/results/0/bad",
                     "resilience.semantic.providers.custom.reason-pointer=/results/0/detail")
@@ -288,6 +289,57 @@ class SemanticProvidersIntegrationTest {
                         assertThat(body.at("/inputs/1").textValue()).contains("PaymentService", "fetchStatus");
                         assertThat(body.path("version").intValue()).isEqualTo(2);
                         expectSuccess(service);
+                    });
+        }
+    }
+
+    @Test
+    void customHttpBindsEachRequestFromAFreshCopyOfTheTemplate() throws IOException {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            json(server, """
+                    {"results":[{"confidence":0.02,"bad":false}]}
+                    """);
+            json(server, """
+                    {"results":[{"confidence":0.03,"bad":false}]}
+                    """);
+            runner.withPropertyValues(
+                    "resilience.semantic.provider=custom",
+                    "resilience.semantic.timeout=5s",
+                    "resilience.semantic.providers.custom.base-url=" + server.url("/classify?format=json"),
+                    "resilience.semantic.providers.custom.request-template=" + CUSTOM_TEMPLATE,
+                    "resilience.semantic.providers.custom.score-pointer=/results/0/confidence",
+                    "resilience.semantic.providers.custom.failure-pointer=/results/0/bad",
+                    "resilience.semantic.providers.custom.reason-pointer=/results/0/detail")
+                    .run(context -> {
+                        PaymentService service = context.getBean(PaymentService.class);
+                        ObjectMapper mapper = context.getBean(ObjectMapper.class);
+
+                        // Two calls through the same detector instance in one context.
+                        expectSuccess(service);
+                        StepVerifier.create(service.healthy())
+                                .expectNext("Payment accepted")
+                                .expectComplete()
+                                .verify(TEST_TIMEOUT);
+
+                        JsonNode first = mapper.readTree(takeRequest(server).getBody().readUtf8());
+                        JsonNode second = mapper.readTree(takeRequest(server).getBody().readUtf8());
+
+                        // Each request carries its own payload and operation name.
+                        assertThat(first.at("/inputs/0").textValue()).isEqualTo(BODY);
+                        assertThat(first.at("/inputs/1").textValue()).contains("PaymentService", "fetchStatus");
+                        assertThat(second.at("/inputs/0").textValue()).isEqualTo("Payment accepted");
+                        assertThat(second.at("/inputs/1").textValue()).contains("PaymentService", "healthy")
+                                .doesNotContain("fetchStatus");
+                        // Nothing from the first payment is carried over into the second request.
+                        assertThat(second.toString()).doesNotContain("System under maintenance");
+
+                        // The static part of the template is unchanged in both requests.
+                        assertThat(first.path("version").intValue()).isEqualTo(2);
+                        assertThat(second.path("version").intValue()).isEqualTo(2);
+                        assertThat(second.path("inputs").size()).isEqualTo(2);
+
+                        assertThat(server.getRequestCount()).isEqualTo(2);
                     });
         }
     }
