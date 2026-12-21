@@ -25,8 +25,10 @@ import java.lang.annotation.Annotation;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -128,6 +130,34 @@ class ReactiveSemanticCircuitBreakerAspectTest {
                         .transformDeferred(CircuitBreakerOperator.of(breaker)))
                 .verifyError(SemanticFailureException.class);
         assertThat(breaker.getMetrics().getNumberOfFailedCalls()).isOne();
+    }
+
+    @Test
+    void failOpenDetectorTimeoutCanOpenTheBreakerOnSlowCalls() throws Throwable {
+        AtomicLong breakerTimestampNanos = new AtomicLong();
+        CircuitBreaker breaker = CircuitBreaker.of("payments", CircuitBreakerConfig.custom()
+                .slidingWindowSize(2)
+                .minimumNumberOfCalls(2)
+                .slowCallDurationThreshold(TIMEOUT.dividedBy(2))
+                .slowCallRateThreshold(100)
+                .currentTimestampFunction(clock -> breakerTimestampNanos.get(), TimeUnit.NANOSECONDS)
+                .build());
+        Mono<String> screened = screen(Mono.just("keep"), (body, context) -> Mono.never(), 0.85);
+
+        for (int completedCalls = 1; completedCalls <= 2; completedCalls++) {
+            assertThat(breaker.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+            StepVerifier.withVirtualTime(() -> screened.transformDeferred(CircuitBreakerOperator.of(breaker)))
+                    .expectSubscription()
+                    .expectNoEvent(TIMEOUT.minusMillis(1))
+                    // Reactor's virtual time does not advance the breaker's clock.
+                    .then(() -> breakerTimestampNanos.addAndGet(TIMEOUT.toNanos()))
+                    .thenAwait(Duration.ofMillis(1))
+                    .expectNext("keep").verifyComplete();
+
+            assertThat(breaker.getMetrics().getNumberOfFailedCalls()).isZero();
+            assertThat(breaker.getMetrics().getNumberOfSlowSuccessfulCalls()).isEqualTo(completedCalls);
+        }
+        assertThat(breaker.getState()).isEqualTo(CircuitBreaker.State.OPEN);
     }
 
     @Test
