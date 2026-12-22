@@ -11,14 +11,21 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
- /**
-  * Add anonymized response examples to FIXTURES with their expected outcome.
-  * Run: ./mvnw -f examples/payment-service/pom.xml -Dtest=HeuristicFixturesTest test
-  */
+/**
+ * Add a case to {@code FIXTURES} with a descriptive name, a sanitized response body,
+ * and the expected availability outcome. Run the test with
+ * {@code ./mvnw -f examples/payment-service/pom.xml -Dtest=HeuristicFixturesTest test}.
+ * Each failing assertion identifies the rule set and lists the fixture names for
+ * false positives (healthy responses flagged) or false negatives (failures missed).
+ * A passing test confirms the expected mismatch lists for these examples only.
+ * These examples establish no general accuracy rate.
+ */
 class HeuristicFixturesTest {
 
     @Configuration(proxyBeanMethods = false)
@@ -28,6 +35,8 @@ class HeuristicFixturesTest {
 
     private record Fixture(String name, String body, boolean expectedFailure) {}
 
+    private record Mismatches(List<String> falsePositives, List<String> falseNegatives) {}
+
     private static final List<Fixture> FIXTURES = List.of(
             new Fixture("healthy response",
                     "{\"status\":\"settled\"}", false),
@@ -35,6 +44,8 @@ class HeuristicFixturesTest {
                     "{\"status\":\"declined\",\"code\":\"LIMIT_EXCEEDED\"}", false),
             new Fixture("maintenance response",
                     "{\"status\":\"error\",\"message\":\"Payment system under maintenance\"}", true),
+            new Fixture("vendor outage",
+                    "{\"status\":\"SERVICE_OFFLINE\",\"message\":\"Gateway unreachable\"}", true),
             new Fixture("healthy message",
                     "{\"message\":\"No error detected\"}", false),
             new Fixture("empty error field",
@@ -45,8 +56,7 @@ class HeuristicFixturesTest {
             new SemanticContext("payment-status");
 
     @Test
-    void demonstratesDefaultFalsePositiveAndSpecificPatterns() {
-
+    void comparesFalsePositivesAndFalseNegatives() {
         try (AnnotationConfigApplicationContext context =
                      new AnnotationConfigApplicationContext(TestConfiguration.class)) {
 
@@ -56,29 +66,41 @@ class HeuristicFixturesTest {
             HeuristicDetector defaults =
                     new HeuristicDetector(properties.heuristic().patterns());
 
-            HeuristicDetector specific = new HeuristicDetector(List.of(
+            HeuristicDetector custom = new HeuristicDetector(List.of(
                     "SERVICE_OFFLINE",
                     "under maintenance"
             ));
 
-            for (Fixture fixture : FIXTURES) {
+            Mismatches defaultMismatches = collectMismatches(defaults);
+            Mismatches customMismatches = collectMismatches(custom);
 
-                boolean actualDefault = isFailure(defaults, fixture.body());
-                boolean actualSpecific = isFailure(specific, fixture.body());
+            assertAll(
+                    () -> assertEquals(List.of("healthy message"), defaultMismatches.falsePositives(),
+                            "Built-in defaults false positives"),
+                    () -> assertEquals(List.of("vendor outage"), defaultMismatches.falseNegatives(),
+                            "Built-in defaults false negatives"),
+                    () -> assertEquals(List.of(), customMismatches.falsePositives(),
+                            "Custom rules false positives"),
+                    () -> assertEquals(List.of(), customMismatches.falseNegatives(),
+                            "Custom rules false negatives")
+            );
+        }
+    }
 
-                assertEquals(
-                        fixture.name().equals("healthy message"),
-                        actualDefault != fixture.expectedFailure(),
-                        fixture.name() + " default configuration mismatch"
-                );
+    private static Mismatches collectMismatches(HeuristicDetector detector) {
+        List<String> falsePositives = new ArrayList<>();
+        List<String> falseNegatives = new ArrayList<>();
 
-                assertEquals(
-                        fixture.expectedFailure(),
-                        actualSpecific,
-                        fixture.name() + " specific configuration mismatch"
-                );
+        for (Fixture fixture : FIXTURES) {
+            boolean actualFailure = isFailure(detector, fixture.body());
+            if (actualFailure && !fixture.expectedFailure()) {
+                falsePositives.add(fixture.name());
+            } else if (!actualFailure && fixture.expectedFailure()) {
+                falseNegatives.add(fixture.name());
             }
         }
+
+        return new Mismatches(falsePositives, falseNegatives);
     }
 
     private static boolean isFailure(HeuristicDetector detector, String body) {
