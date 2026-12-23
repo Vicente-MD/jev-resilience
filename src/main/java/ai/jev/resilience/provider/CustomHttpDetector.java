@@ -39,9 +39,23 @@ public class CustomHttpDetector implements SemanticFailureDetector {
         this.client = configured.build();
         this.endpoint = endpoint;
         this.requestTemplate = requestTemplate.deepCopy();
-        this.scorePointer = JsonPointer.compile(scorePointer);
-        this.failurePointer = failurePointer == null ? null : JsonPointer.compile(failurePointer);
-        this.reasonPointer = reasonPointer == null ? null : JsonPointer.compile(reasonPointer);
+        this.scorePointer = pointer("score-pointer", scorePointer);
+        this.failurePointer = failurePointer == null ? null : pointer("failure-pointer", failurePointer);
+        this.reasonPointer = reasonPointer == null ? null : pointer("reason-pointer", reasonPointer);
+    }
+
+    /**
+     * Compiles one configured pointer. On bad syntax the error names the property but not the
+     * value, which may be part of a private mapping, so Jackson's exception is not kept as cause.
+     */
+    private static JsonPointer pointer(String property, String value) {
+        try {
+            return JsonPointer.compile(value);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("resilience.semantic.providers.custom." + property
+                    + " is not a valid JSON Pointer; it must start with '/',"
+                    + " for example /classification/score");
+        }
     }
 
     @Override
