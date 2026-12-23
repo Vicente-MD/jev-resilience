@@ -4,15 +4,20 @@ package ai.jev.resilience;
 
 import ai.jev.resilience.aop.ReactiveSemanticCircuitBreakerAspect;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Configuration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Tests startup validation diagnostics for invalid {@code resilience.semantic} settings. */
+@ExtendWith(OutputCaptureExtension.class)
 class SemanticConfigValidationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(TestApp.class)
@@ -66,6 +71,49 @@ class SemanticConfigValidationTest {
             assertThat(context).hasNotFailed();
             assertThat(context).hasSingleBean(ReactiveSemanticCircuitBreakerAspect.class);
         });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"text\":\"Classify {{responseBody}} private-marker\"}",
+        "{\"text\":\"private-marker\"}"
+    })
+    void customTemplateWithoutWholeValuePlaceholderWarnsOnceWithoutTemplate(String template,
+                                                                            CapturedOutput output) {
+        runner.withPropertyValues(
+                "resilience.semantic.provider=custom",
+                "resilience.semantic.providers.custom.base-url=http://127.0.0.1:9/classify",
+                "resilience.semantic.providers.custom.request-template=" + template)
+            .run(context -> assertThat(context).hasNotFailed());
+
+        assertThat(output.getAll())
+                .containsOnlyOnce("resilience.semantic.providers.custom.request-template")
+                .doesNotContain("private-marker");
+    }
+
+    @Test
+    void customTemplateWithWholeValuePlaceholderDoesNotWarn(CapturedOutput output) {
+        // Default template.
+        runner.withPropertyValues(
+                "resilience.semantic.provider=custom",
+                "resilience.semantic.providers.custom.base-url=http://127.0.0.1:9/classify")
+            .run(context -> assertThat(context).hasNotFailed());
+        // Placeholder nested in an array element.
+        runner.withPropertyValues(
+                "resilience.semantic.provider=custom",
+                "resilience.semantic.providers.custom.base-url=http://127.0.0.1:9/classify",
+                "resilience.semantic.providers.custom.request-template="
+                        + "{\"inputs\":[{\"text\":\"{{responseBody}}\"}]}")
+            .run(context -> assertThat(context).hasNotFailed());
+        // Custom provider not selected (the runner defaults to mock).
+        runner.withPropertyValues(
+                "resilience.semantic.providers.custom.base-url=http://127.0.0.1:9/classify",
+                "resilience.semantic.providers.custom.request-template="
+                        + "{\"text\":\"private-marker\"}")
+            .run(context -> assertThat(context).hasNotFailed());
+
+        assertThat(output.getAll())
+                .doesNotContain("resilience.semantic.providers.custom.request-template");
     }
 
     @Configuration(proxyBeanMethods = false)
