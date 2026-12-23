@@ -4,11 +4,14 @@ package ai.jev.resilience.aop;
 
 import ai.jev.resilience.annotation.SemanticCircuitBreaker;
 import ai.jev.resilience.config.SemanticResilienceProperties;
+import ai.jev.resilience.detector.InactiveDetector;
 import ai.jev.resilience.detector.SemanticContext;
 import ai.jev.resilience.detector.SemanticFailureDetector;
 import ai.jev.resilience.detector.SemanticVerdict;
 import ai.jev.resilience.exception.SemanticEvaluationException;
 import ai.jev.resilience.exception.SemanticFailureException;
+import ai.jev.resilience.metrics.ScreeningObserver;
+import ai.jev.resilience.metrics.ScreeningOutcome;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.aspectj.lang.ProceedingJoinPoint;
@@ -39,13 +42,26 @@ public class ReactiveSemanticCircuitBreakerAspect {
     private final ObjectMapper objectMapper;
     private final SemanticResilienceProperties properties;
     private final Duration timeout;
+    private final ScreeningObserver observer;
+    private final boolean inactive;
 
     public ReactiveSemanticCircuitBreakerAspect(SemanticFailureDetector detector, ObjectMapper objectMapper,
                                                SemanticResilienceProperties properties, Duration timeout) {
+        this(detector, objectMapper, properties, timeout, ScreeningObserver.NOOP);
+    }
+
+    /**
+     * @param observer receives one call per screening decision; see {@link ScreeningOutcome}
+     */
+    public ReactiveSemanticCircuitBreakerAspect(SemanticFailureDetector detector, ObjectMapper objectMapper,
+                                               SemanticResilienceProperties properties, Duration timeout,
+                                               ScreeningObserver observer) {
         this.detector = detector;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.timeout = timeout;
+        this.observer = observer == null ? ScreeningObserver.NOOP : observer;
+        this.inactive = detector instanceof InactiveDetector;
     }
 
     @Around(value = "@annotation(annotation)", argNames = "joinPoint,annotation")
@@ -76,27 +92,46 @@ public class ReactiveSemanticCircuitBreakerAspect {
     }
 
     private <T> Mono<T> screen(T item, SemanticContext context, double threshold) {
-        return Mono.fromSupplier(() -> checkedPayload(item))
-                .flatMap(payload -> Mono.defer(() -> detector.evaluate(payload, context))
-                        .timeout(timeout)
-                        .switchIfEmpty(Mono.error(new IllegalStateException("Detector returned an empty verdict")))
-                        .map(verdict -> new Evaluation(payload, verdict)))
-                .onErrorResume(error -> {
-                    if (!properties.isFailOpen()) {
-                        return Mono.error(new SemanticEvaluationException(error));
-                    }
-                    logUnavailable(context, error);
-                    return Mono.empty();
-                })
-                .flatMap(evaluation -> {
-                    SemanticVerdict verdict = evaluation.verdict();
-                    if (verdict.isFailure() && verdict.score() > threshold) {
-                        String retainedPayload = properties.isIncludePayloadInException() ? evaluation.payload() : null;
-                        return Mono.<T>error(new SemanticFailureException(verdict.score(), retainedPayload));
-                    }
-                    return Mono.just(item);
-                })
-                .defaultIfEmpty(item);
+        // The clock starts when this item's screening starts and stops at its decision, before the item
+        // or error is emitted, so time spent downstream is never counted.
+        return Mono.defer(() -> {
+            long start = System.nanoTime();
+            return Mono.fromSupplier(() -> checkedPayload(item))
+                    .flatMap(payload -> Mono.defer(() -> detector.evaluate(payload, context))
+                            .timeout(timeout)
+                            .switchIfEmpty(Mono.error(new IllegalStateException("Detector returned an empty verdict")))
+                            .map(verdict -> new Evaluation(payload, verdict)))
+                    .onErrorResume(error -> {
+                        record(error instanceof PayloadTooLargeException
+                                ? ScreeningOutcome.SKIPPED_OVERSIZE : ScreeningOutcome.ERROR, start);
+                        if (!properties.isFailOpen()) {
+                            return Mono.error(new SemanticEvaluationException(error));
+                        }
+                        logUnavailable(context, error);
+                        return Mono.empty();
+                    })
+                    .flatMap(evaluation -> {
+                        SemanticVerdict verdict = evaluation.verdict();
+                        boolean matched = verdict.isFailure() && verdict.score() > threshold;
+                        record(inactive ? ScreeningOutcome.INACTIVE
+                                : matched ? ScreeningOutcome.MATCHED : ScreeningOutcome.PASSED, start);
+                        if (matched) {
+                            String retainedPayload = properties.isIncludePayloadInException() ? evaluation.payload() : null;
+                            return Mono.<T>error(new SemanticFailureException(verdict.score(), retainedPayload));
+                        }
+                        return Mono.just(item);
+                    })
+                    .defaultIfEmpty(item);
+        });
+    }
+
+    /** Never lets a metrics failure change the item, the exception or the order of emissions. */
+    private void record(ScreeningOutcome outcome, long start) {
+        try {
+            observer.record(outcome, System.nanoTime() - start);
+        } catch (RuntimeException e) {
+            log.debug("Screening observer failed for outcome {}", outcome.tagValue(), e);
+        }
     }
 
     /** Warns at most once a minute so an outage is visible without flooding the log. */

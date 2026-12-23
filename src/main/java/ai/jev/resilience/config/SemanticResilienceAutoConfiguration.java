@@ -4,8 +4,10 @@ package ai.jev.resilience.config;
 
 import ai.jev.resilience.aop.ReactiveSemanticCircuitBreakerAspect;
 import ai.jev.resilience.detector.SemanticFailureDetector;
+import ai.jev.resilience.metrics.ScreeningObserver;
 import ai.jev.resilience.spi.SemanticDetectorProvider;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -25,7 +27,8 @@ public class SemanticResilienceAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     ReactiveSemanticCircuitBreakerAspect reactiveSemanticCircuitBreakerAspect(
-            List<SemanticDetectorProvider> providers, SemanticResilienceProperties properties, ObjectMapper mapper) {
+            List<SemanticDetectorProvider> providers, SemanticResilienceProperties properties, ObjectMapper mapper,
+            ObjectProvider<ScreeningObserver> observers) {
         Map<String, SemanticDetectorProvider> byId = new HashMap<>();
         for (SemanticDetectorProvider provider : providers) {
             if (byId.putIfAbsent(provider.id(), provider) != null) {
@@ -49,6 +52,7 @@ public class SemanticResilienceAutoConfiguration {
             throw new IllegalArgumentException("resilience.semantic.max-payload-size must be zero or positive");
         }
         SemanticFailureDetector detector = provider.create();
-        return new ReactiveSemanticCircuitBreakerAspect(detector, mapper, properties, timeout);
+        return new ReactiveSemanticCircuitBreakerAspect(detector, mapper, properties, timeout,
+                observers.getIfAvailable(() -> ScreeningObserver.NOOP));
     }
 }

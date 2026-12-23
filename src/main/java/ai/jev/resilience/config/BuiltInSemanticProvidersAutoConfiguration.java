@@ -4,6 +4,7 @@ package ai.jev.resilience.config;
 
 import ai.jev.resilience.client.JevEvaluationService;
 import ai.jev.resilience.detector.SemanticFailureDetector;
+import ai.jev.resilience.detector.InactiveDetector;
 import ai.jev.resilience.detector.SemanticVerdict;
 import ai.jev.resilience.provider.CustomHttpDetector;
 import ai.jev.resilience.provider.HeuristicDetector;
@@ -86,7 +87,7 @@ public class BuiltInSemanticProvidersAutoConfiguration {
             // Kept from 0.1.1: without a key the starter stays inactive.
             log.warn("No Jev API key configured: responses are NOT screened. "
                     + "Set an api-key or choose another resilience.semantic.provider.");
-            return fixedScore(0);
+            return InactiveDetector.INSTANCE;
         }, orDefault(properties.jev().timeout(), legacy.getTimeout()));
     }
 
