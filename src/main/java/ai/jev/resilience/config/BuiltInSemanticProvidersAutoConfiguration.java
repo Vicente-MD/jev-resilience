@@ -242,6 +242,12 @@ public class BuiltInSemanticProvidersAutoConfiguration {
             JsonNode template = readTemplate(mapper, orDefault(custom.requestTemplate(), """
                     {"body":"{{responseBody}}"}
                     """));
+
+            if (!containsResponseBodyPlaceholder(template)) {
+                log.warn("resilience.semantic.providers.custom.request-template has no whole-value "
+                        + "{{responseBody}} placeholder, so the detector will never receive the response body. "
+                        + "Use \"{{responseBody}}\" as an entire JSON string value to substitute it.");
+            }
             String prefix = orDefault(custom.apiKeyPrefix(),
                     "Authorization".equalsIgnoreCase(custom.apiKeyHeader()) ? "Bearer " : "");
             return new CustomHttpDetector(builders.getIfAvailable(WebClient::builder), endpoint,
@@ -285,6 +291,18 @@ public class BuiltInSemanticProvidersAutoConfiguration {
         } catch (JsonProcessingException error) {
             throw new IllegalArgumentException("Custom provider request-template must be valid JSON", error);
         }
+    }
+
+    private static boolean containsResponseBodyPlaceholder(JsonNode node) {
+        if (node.isTextual()) {
+            return "{{responseBody}}".equals(node.textValue());
+        }
+        for (JsonNode child : node) {
+            if (containsResponseBodyPlaceholder(child)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static <T> T orDefault(T value, T fallback) {
