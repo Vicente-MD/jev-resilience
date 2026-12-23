@@ -41,6 +41,39 @@ class SemanticConfigValidationTest {
         });
     }
 
+    @ParameterizedTest(name = "invalid {0} fails startup naming it")
+    @ValueSource(strings = {"score-pointer", "failure-pointer", "reason-pointer"})
+    void invalidCustomPointerFailsStartupNamingPropertyWithoutItsValue(String pointer) {
+        String marker = "synthetic.marker.4711";
+        runner.withPropertyValues(
+                "resilience.semantic.provider=custom",
+                "resilience.semantic.providers.custom.base-url=http://127.0.0.1:9/classify",
+                "resilience.semantic.providers.custom." + pointer + "=" + marker)
+            .run(context -> {
+                assertThat(context).hasFailed();
+                assertThat(context).getFailure()
+                        .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                        .getRootCause()
+                        .hasMessageContaining("resilience.semantic.providers.custom." + pointer)
+                        .hasMessageContaining("/classification/score");
+                for (Throwable cause = context.getStartupFailure(); cause != null;
+                        cause = cause.getCause()) {
+                    assertThat(String.valueOf(cause.getMessage())).doesNotContain(marker);
+                }
+            });
+    }
+
+    @Test
+    void validCustomPointersStillStart() {
+        runner.withPropertyValues(
+                "resilience.semantic.provider=custom",
+                "resilience.semantic.providers.custom.base-url=http://127.0.0.1:9/classify",
+                "resilience.semantic.providers.custom.score-pointer=/classification/score",
+                "resilience.semantic.providers.custom.failure-pointer=",
+                "resilience.semantic.providers.custom.reason-pointer=/classification/reason")
+            .run(context -> assertThat(context).hasNotFailed());
+    }
+
     @Test
     void invalidHeuristicPatternFailsStartupNamingItsIndex() {
         runner.withPropertyValues(
