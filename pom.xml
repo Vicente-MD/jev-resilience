@@ -63,6 +63,14 @@
             <artifactId>spring-boot-starter-webflux</artifactId>
         </dependency>
 
+        <!-- Optional: publishes screening decisions as jev.resilience.screening.decisions when present -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+
         <!-- Spring AOP (proxy-based) to intercept @SemanticCircuitBreaker methods -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
