@@ -63,6 +63,41 @@ class SemanticConfigValidationTest {
             });
     }
 
+    @ParameterizedTest(name = "malformed {0} base-url fails startup naming it")
+    @CsvSource({
+        "custom, resilience.semantic.providers.custom.base-url=http://127.0.0.1:9/classify?token=synthetic.marker.4711 bad",
+        "openai, resilience.semantic.providers.openai.base-url=http://127.0.0.1:9/v1?token=synthetic.marker.4711 bad"
+    })
+    void malformedBaseUrlFailsStartupNamingSettingWithoutItsValue(String provider, String baseUrl,
+                                                                  CapturedOutput output) {
+        String marker = "synthetic.marker.4711";
+        runner.withPropertyValues(
+                "resilience.semantic.provider=" + provider,
+                "resilience.semantic.providers.openai.api-key=synthetic-key",
+                baseUrl)
+            .run(context -> {
+                assertThat(context).hasFailed();
+                assertThat(context).getFailure()
+                        .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                        .getRootCause()
+                        .hasMessageContaining("resilience.semantic.providers." + provider + ".base-url")
+                        .hasMessageContaining("percent-encoded");
+                for (Throwable cause = context.getStartupFailure(); cause != null;
+                        cause = cause.getCause()) {
+                    assertThat(String.valueOf(cause.getMessage())).doesNotContain(marker);
+                }
+            });
+        assertThat(output).doesNotContain(marker);
+    }
+
+    @Test
+    void validCustomBaseUrlWithQueryStillStarts() {
+        runner.withPropertyValues(
+                "resilience.semantic.provider=custom",
+                "resilience.semantic.providers.custom.base-url=http://127.0.0.1:9/classify?format=json&v=2")
+            .run(context -> assertThat(context).hasNotFailed());
+    }
+
     @Test
     void validCustomPointersStillStart() {
         runner.withPropertyValues(
