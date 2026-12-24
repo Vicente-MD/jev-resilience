@@ -510,6 +510,28 @@ Here `InternalDetector` is your Spring bean implementing
 `SemanticFailureDetector`. Select it with
 `resilience.semantic.provider=internal`. A provider shipped as a separate
 starter can register the same factory from its own Spring Boot auto-configuration.
+
+### Runnable custom provider example
+
+The [payment example](https://github.com/Vicente-MD/jev-resilience/tree/main/examples/payment-service/src/test/java/ai/jev/examples/payment) includes a complete test-only implementation of a custom JSON provider using Jackson.
+
+It demonstrates how to:
+
+- Implement `SemanticFailureDetector` to parse a JSON response and classify it using vendor-specific error codes.
+- Register a `SemanticDetectorProvider` as a Spring bean.
+- Select the provider using `resilience.semantic.provider`.
+- Verify successful responses, business declines, semantic failures, and malformed JSON through a Spring-proxied service method.
+
+The example uses a fictional payment vendor whose response contains a `code` field. It treats `GATEWAY_UNAVAILABLE` as a semantic failure while allowing `LIMIT_EXCEEDED` to pass through, even when its message contains the word `failed`.
+
+Adapt the JSON field (`code`) and failure-code mapping to match your vendor's response contract. The example uses synthetic responses and makes no external requests.
+
+Run the focused example test from the repository root:
+
+```bash
+./mvnw -f examples/payment-service/pom.xml -Dtest=PaymentJsonProviderTest test
+```
+
 The public `SystemOneDetector` is available for services with a compatible Noul
 contract. Supply a configured `WebClient`, request path, model and positive
 question. Add an offline test for the provider's request contract and verdict mapping
