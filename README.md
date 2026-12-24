@@ -256,6 +256,44 @@ entire call, including detection latency, so account for the evaluation
 timeout when enabling slow-call tripping.
 [Resilience4j Reactor examples](https://resilience4j.readme.io/docs/examples-1)
 
+### Measure screening with Micrometer
+
+When `micrometer-core` is on the classpath and the application has a single
+(or `@Primary`) `MeterRegistry` bean, for example through Spring Boot Actuator,
+every screening decision is recorded on one timer,
+`jev.resilience.screening.decisions`, so you get both a count and a duration.
+Its only tag is `outcome`:
+
+| `outcome` | Meaning |
+|---|---|
+| `passed` | Screened; the verdict was negative or at or below the threshold (a score of 0 counts here) |
+| `matched` | Screened; the verdict was a failure above the threshold |
+| `error` | The detector failed, timed out or returned no verdict (counted once under either `fail-open` setting) |
+| `skipped_oversize` | Not screened because the item exceeds `max-payload-size` |
+| `inactive` | Screening is not active (Jev without an API key), so the item passed through unscreened |
+
+The duration runs from the start of an item's screening to its decision and
+excludes time spent downstream. No payloads, exception text, method arguments,
+URLs, IDs or verdict reasons are recorded. Empty publishers and upstream
+errors record nothing. Without Micrometer, without a registry, or with several
+registries and no primary, metrics are off and nothing else changes. If the
+timer cannot be registered (for example because another meter already uses the
+name), startup continues without metrics and a warning is logged, and a
+failing registry never changes the result.
+
+"No matches" and "no screening" look the same to callers, but not in the
+metrics. With the Prometheus registry (with `fail-open`, `error` and
+`skipped_oversize` items pass through unscreened; with `fail-open: false` they
+are rejected instead, and `inactive` only occurs with `fail-open`):
+
+```promql
+# Items screened and found healthy
+sum(rate(jev_resilience_screening_decisions_seconds_count{outcome="passed"}[5m]))
+
+# Decisions without a usable verdict: alert if this is above zero
+sum(rate(jev_resilience_screening_decisions_seconds_count{outcome=~"inactive|error|skipped_oversize"}[5m]))
+```
+
 ## Providers
 
 Choose `resilience.semantic.provider` and put credentials and model settings under

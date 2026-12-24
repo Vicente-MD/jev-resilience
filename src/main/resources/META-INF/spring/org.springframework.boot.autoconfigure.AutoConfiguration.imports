@@ -1,2 +1,3 @@
 ai.jev.resilience.config.BuiltInSemanticProvidersAutoConfiguration
 ai.jev.resilience.config.SemanticResilienceAutoConfiguration
+ai.jev.resilience.config.SemanticMetricsAutoConfiguration

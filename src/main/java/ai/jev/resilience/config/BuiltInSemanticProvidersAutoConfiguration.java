@@ -4,6 +4,7 @@ package ai.jev.resilience.config;
 
 import ai.jev.resilience.client.JevEvaluationService;
 import ai.jev.resilience.detector.SemanticFailureDetector;
+import ai.jev.resilience.detector.InactiveDetector;
 import ai.jev.resilience.detector.SemanticVerdict;
 import ai.jev.resilience.provider.CustomHttpDetector;
 import ai.jev.resilience.provider.HeuristicDetector;
@@ -33,6 +34,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -86,7 +88,7 @@ public class BuiltInSemanticProvidersAutoConfiguration {
             // Kept from 0.1.1: without a key the starter stays inactive.
             log.warn("No Jev API key configured: responses are NOT screened. "
                     + "Set an api-key or choose another resilience.semantic.provider.");
-            return fixedScore(0);
+            return InactiveDetector.INSTANCE;
         }, orDefault(properties.jev().timeout(), legacy.getTimeout()));
     }
 
@@ -200,7 +202,7 @@ public class BuiltInSemanticProvidersAutoConfiguration {
 
     private static WebClient client(ObjectProvider<WebClient.Builder> builders, String id,
                                     String baseUrl, String key, String keyHeader) {
-        URI url = httpUrl(required(id, "base-url", baseUrl));
+        URI url = httpUrl("resilience.semantic.providers." + id + ".base-url", required(id, "base-url", baseUrl));
         if (url.getRawQuery() != null) {
             throw new IllegalArgumentException("Decision provider base-url must not contain a query");
         }
@@ -238,7 +240,7 @@ public class BuiltInSemanticProvidersAutoConfiguration {
                                                         ObjectMapper mapper, BuiltInProviderProperties properties) {
         var custom = properties.custom();
         return new Provider("custom", () -> {
-            URI endpoint = httpUrl(custom.baseUrl());
+            URI endpoint = httpUrl("resilience.semantic.providers.custom.base-url", custom.baseUrl());
             JsonNode template = readTemplate(mapper, orDefault(custom.requestTemplate(), """
                     {"body":"{{responseBody}}"}
                     """));
@@ -271,8 +273,16 @@ public class BuiltInSemanticProvidersAutoConfiguration {
         return (body, context) -> Mono.just(verdict);
     }
 
-    private static URI httpUrl(String configuredUrl) {
-        URI url = URI.create(orDefault(configuredUrl, ""));
+    private static URI httpUrl(String setting, String configuredUrl) {
+        URI url;
+        try {
+            url = new URI(orDefault(configuredUrl, ""));
+        } catch (URISyntaxException invalid) {
+            // The parser's message repeats the whole value, which can hold a key or a token in its query,
+            // so it is not kept as the cause.
+            throw new IllegalArgumentException(setting + " is not a valid URL. Check it for spaces or other "
+                    + "characters that must be percent-encoded.");
+        }
         if (url.getHost() == null || url.getUserInfo() != null || url.getFragment() != null
                 || !("http".equalsIgnoreCase(url.getScheme()) || "https".equalsIgnoreCase(url.getScheme()))) {
             throw new IllegalArgumentException("Provider base-url must be an absolute HTTP(S) URL without user info or a fragment");
