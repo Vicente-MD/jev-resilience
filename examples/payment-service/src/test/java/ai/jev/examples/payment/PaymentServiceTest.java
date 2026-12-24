@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+import reactor.core.publisher.Mono;
 
 
 import java.io.IOException;
@@ -18,6 +19,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 
 class PaymentServiceTest {
@@ -46,6 +48,12 @@ class PaymentServiceTest {
                 exchange.getResponseBody().write(json);
             }
         });
+        // HTTP 200 with no body at all: a success status carrying no payment status.
+        stub.createContext("/fake-downstream/payments/empty", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, -1);
+            }
+        });
         stub.start();
 
         try (var context = new SpringApplicationBuilder(PaymentApplication.class)
@@ -64,8 +72,43 @@ class PaymentServiceTest {
             );
             assertEquals(503, exception.getStatusCode().value());
             assertThrows(SemanticFailureException.class, () -> unavailable.block(timeout));
+
+            // The empty 200 completes without emitting: neither a status nor an error,
+            // so a caller that only handles values/errors would silently lose the payment.
+            assertTrue(payments.fetchStatus("empty").blockOptional(timeout).isEmpty());
+
+            // Caller-side guard: turn "no status" into a specific application error.
+            var missing = assertThrows(
+                    MissingPaymentStatusException.class,
+                    () -> requireStatus(payments, "empty").block(timeout)
+            );
+            assertEquals(
+                    "Payment status missing: vendor returned HTTP 200 with no body",
+                    missing.getMessage()
+            );
+
+            // The same guard leaves a real decline untouched: it is a status, not an absence.
+            assertEquals(declined, requireStatus(payments, "declined").block(timeout));
         } finally {
             stub.stop(0);
+        }
+    }
+
+    /**
+     * How a caller guards against an HTTP 200 with no body: {@code switchIfEmpty}
+     * converts the empty completion into an explicit, application-level error
+     * instead of letting the payment status vanish silently.
+     */
+    private static Mono<String> requireStatus(PaymentService payments, String id) {
+        return payments.fetchStatus(id)
+                .switchIfEmpty(Mono.error(new MissingPaymentStatusException(
+                        "Payment status missing: vendor returned HTTP 200 with no body")));
+    }
+
+    /** Raised when the vendor answers HTTP 200 but sends no payment status. */
+    static class MissingPaymentStatusException extends RuntimeException {
+        MissingPaymentStatusException(String message) {
+            super(message);
         }
     }
 }
