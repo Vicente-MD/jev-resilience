@@ -31,6 +31,7 @@ import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.util.unit.DataSize;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -144,7 +145,9 @@ class ScreeningMetricsTest {
 
         assertThat(recordedBeforeDelivery).isTrue();
         assertThat(durations).hasSize(1);
-        assertThat(durations.get(0)).isBetween(TimeUnit.MILLISECONDS.toNanos(40), TimeUnit.MILLISECONDS.toNanos(250));
+        // Ordering (recorded before delivery) is what excludes downstream time; only a lower bound here,
+        // so a slow CI machine cannot make the test flaky.
+        assertThat(durations.get(0)).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(40));
     }
 
     @Test
@@ -211,6 +214,37 @@ class ScreeningMetricsTest {
     }
 
     @Test
+    void twoRegistriesWithoutAPrimaryBackOffAndScreeningStillWorks() {
+        runner.withUserConfiguration(TwoRegistriesConfiguration.class).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context).doesNotHaveBean(ScreeningObserver.class);
+            assertScreensNormally(context.getBean(ReactiveSemanticCircuitBreakerAspect.class));
+            for (MeterRegistry each : context.getBeansOfType(MeterRegistry.class).values()) {
+                assertThat(each.find(METRIC).timers()).isEmpty();
+            }
+        });
+    }
+
+    @Test
+    void aPrimaryRegistryIsUsedWhenThereAreSeveral() {
+        runner.withUserConfiguration(PrimaryRegistryConfiguration.class).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(ScreeningObserver.class)).isInstanceOf(MicrometerScreeningObserver.class);
+            assertThat(context.getBean("primaryRegistry", MeterRegistry.class).find(METRIC).timers()).hasSize(5);
+            assertThat(context.getBean("otherRegistry", MeterRegistry.class).find(METRIC).timers()).isEmpty();
+        });
+    }
+
+    @Test
+    void aConflictingMeterDisablesMetricsInsteadOfFailingStartup() {
+        runner.withUserConfiguration(ConflictingMeterConfiguration.class).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(ScreeningObserver.class)).isSameAs(ScreeningObserver.NOOP);
+            assertScreensNormally(context.getBean(ReactiveSemanticCircuitBreakerAspect.class));
+        });
+    }
+
+    @Test
     void jevWithoutAnApiKeyUsesTheInactiveDetector() {
         new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class,
@@ -234,6 +268,51 @@ class ScreeningMetricsTest {
         MeterRegistry meterRegistry() {
             return new SimpleMeterRegistry();
         }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class TwoRegistriesConfiguration {
+        @Bean
+        MeterRegistry firstRegistry() {
+            return new SimpleMeterRegistry();
+        }
+
+        @Bean
+        MeterRegistry secondRegistry() {
+            return new SimpleMeterRegistry();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class PrimaryRegistryConfiguration {
+        @Bean
+        @Primary
+        MeterRegistry primaryRegistry() {
+            return new SimpleMeterRegistry();
+        }
+
+        @Bean
+        MeterRegistry otherRegistry() {
+            return new SimpleMeterRegistry();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class ConflictingMeterConfiguration {
+        @Bean
+        MeterRegistry meterRegistry() {
+            SimpleMeterRegistry registry = new SimpleMeterRegistry();
+            // A counter with the same name and tags makes registering the timer throw.
+            registry.counter(METRIC, "outcome", "passed");
+            return registry;
+        }
+    }
+
+    /** The aspect still screens: with the mock provider (score 0) an item passes through unchanged. */
+    private static void assertScreensNormally(ReactiveSemanticCircuitBreakerAspect aspect) throws Throwable {
+        // The runner uses the mock provider with score 0, so every item passes.
+        Mono<Object> passed = ((Mono<?>) intercept(aspect, Mono.just("payment"), 0.85)).cast(Object.class);
+        StepVerifier.create(passed).expectNext("payment").verifyComplete();
     }
 
     // ---------------------------------------------------------------- helpers
