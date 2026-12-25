@@ -164,11 +164,15 @@ public class ReactiveSemanticCircuitBreakerAspect {
         try {
             return objectMapper.writeValueAsString(item);
         } catch (JsonProcessingException e) {
-            return String.valueOf(item);
+            // toString() can include fields the JSON form leaves out on purpose, so the item is not
+            // screened at all. The Jackson exception is dropped: its message can quote the item's data.
+            throw new UnserializablePayloadException();
         }
     }
 
     private record Evaluation(String payload, SemanticVerdict verdict) {}
 
     private static class PayloadTooLargeException extends RuntimeException {}
+
+    private static class UnserializablePayloadException extends RuntimeException {}
 }
