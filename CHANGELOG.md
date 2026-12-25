@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- When Jackson cannot serialize an emitted value, the item is no longer screened
+  through its `toString()`, which could send fields the JSON form deliberately
+  omits. It follows the evaluation-error policy instead: one `error` outcome, no
+  detector call, the original item with fail-open, or a `SemanticEvaluationException`
+  without the serializer's message with fail-open disabled. To screen such a value
+  as text, return the safe string you intend to screen.
+
 ## 0.2.0
 
 ### Added
