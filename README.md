@@ -207,9 +207,12 @@ public Mono<String> fetchStatus(String paymentId) {
 ```
 
 The aspect screens each emitted item from a `Mono` or `Flux`. It passes
-strings directly and JSON-serializes other values, falling back to
-`toString()` if Jackson cannot serialize them. The aspect sees the emitted
-value, so use a raw string or a DTO that retains the fields you want screened.
+strings directly and JSON-serializes other values. If Jackson cannot serialize
+a value, the item is not screened: it follows the evaluation-error policy
+without calling the detector, and `toString()` is never sent, since it can hold
+fields the JSON form leaves out. The aspect sees the emitted value, so use a raw
+string or a DTO that retains the fields you want screened. To screen text
+Jackson cannot produce, return the safe string you intend to screen.
 `Flux` items are screened one at a time and keep their order, so each item adds
 one detector round trip. A detected failure ends the stream and cancels the source. If the upstream
 fails while an item is being screened, the item is screened before propagating
