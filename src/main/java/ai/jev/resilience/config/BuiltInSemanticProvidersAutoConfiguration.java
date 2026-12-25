@@ -295,11 +295,11 @@ public class BuiltInSemanticProvidersAutoConfiguration {
             JsonNode node = mapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                     .readValue(template);
             if (node == null || !node.isObject()) {
-                throw new IllegalArgumentException("Custom provider request-template must be a JSON object");
+                throw new IllegalArgumentException("resilience.semantic.providers.custom.request-template must be a JSON object");
             }
             return node;
         } catch (JsonProcessingException error) {
-            throw new IllegalArgumentException("Custom provider request-template must be valid JSON", error);
+            throw new IllegalArgumentException("resilience.semantic.providers.custom.request-template must be valid JSON");
         }
     }
 

@@ -184,8 +184,35 @@ class SemanticConfigValidationTest {
                 .doesNotContain("resilience.semantic.providers.custom.request-template");
     }
 
-    @Configuration(proxyBeanMethods = false)
-    @EnableAutoConfiguration
-    static class TestApp {
+        @Configuration(proxyBeanMethods = false)
+        @EnableAutoConfiguration
+        static class TestApp {
+        }
+        @ParameterizedTest
+        @ValueSource(strings = {
+            "{\"text\":\"{{responseBody}}\",\"marker\":\"synthetic.marker.4711\"",
+            "{\"text\":\"{{responseBody}}\"} synthetic.marker.4711"
+        })
+        void malformedCustomTemplateFailsWithoutEchoingIt(String template, CapturedOutput output) {
+            String marker = "synthetic.marker.4711";
+            runner.withPropertyValues(
+                    "resilience.semantic.provider=custom",
+                    "resilience.semantic.providers.custom.base-url=http://127.0.0.1:9/classify",
+                    "resilience.semantic.providers.custom.request-template=" + template)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context).getFailure()
+                            .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                            .getRootCause()
+                            .hasMessageContaining(
+                                    "resilience.semantic.providers.custom.request-template");
+                    for (Throwable cause = context.getStartupFailure(); cause != null;
+                            cause = cause.getCause()) {
+                        assertThat(String.valueOf(cause.getMessage())).doesNotContain(marker);
+                    }
+                });
+            assertThat(output).doesNotContain(marker);
     }
+
+
 }
