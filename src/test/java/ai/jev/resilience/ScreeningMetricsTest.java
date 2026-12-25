@@ -117,6 +117,37 @@ class ScreeningMetricsTest {
         assertThat(totalCount()).isEqualTo(1);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anItemJacksonCannotSerializeCountsOnceAsAnError(boolean failOpen) throws Throwable {
+        properties.setFailOpen(failOpen);
+        var unserializable = new FailingGetter();
+        List<String> evaluated = new ArrayList<>();
+        SemanticFailureDetector recording = (body, context) -> {
+            evaluated.add(body);
+            return Mono.just(SemanticVerdict.fromScore(0.10));
+        };
+
+        if (failOpen) {
+            StepVerifier.create(screen(Mono.just(unserializable), recording, 0.85))
+                    .expectNext(unserializable).verifyComplete();
+        } else {
+            StepVerifier.create(screen(Mono.just(unserializable), recording, 0.85))
+                    .verifyError(SemanticEvaluationException.class);
+        }
+
+        assertThat(evaluated).isEmpty();
+        assertThat(count(ScreeningOutcome.ERROR)).isEqualTo(1);
+        assertThat(totalCount()).isEqualTo(1);
+    }
+
+    /** Jackson fails on this synthetic DTO because its only getter throws. */
+    public static class FailingGetter {
+        public String getStatus() {
+            throw new IllegalStateException("synthetic getter failure");
+        }
+    }
+
     @Test
     void emptyPublishersAndUpstreamErrorsRecordNothing() throws Throwable {
         StepVerifier.create(screen(Mono.empty(), scored(0.10), 0.85)).verifyComplete();

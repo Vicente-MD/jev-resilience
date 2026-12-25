@@ -9,6 +9,7 @@ import ai.jev.resilience.detector.SemanticFailureDetector;
 import ai.jev.resilience.detector.SemanticVerdict;
 import ai.jev.resilience.exception.SemanticEvaluationException;
 import ai.jev.resilience.exception.SemanticFailureException;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
@@ -37,6 +38,8 @@ import static org.mockito.Mockito.when;
 
 class ReactiveSemanticCircuitBreakerAspectTest {
     private static final Duration TIMEOUT = Duration.ofMillis(750);
+    private static final String IGNORED_MARKER = "synthetic-ignored-customer-field";
+    private static final String GETTER_ERROR = "synthetic status lookup failure";
     private final SemanticResilienceProperties properties = new SemanticResilienceProperties();
 
     @Test
@@ -257,6 +260,61 @@ class ReactiveSemanticCircuitBreakerAspectTest {
         properties.setMaxPayloadSize(DataSize.ofBytes(0));
         StepVerifier.create(screen(Mono.just("€"), detector, 0.85)).expectNext("€").verifyComplete();
         assertThat(evaluations).hasValue(2);
+    }
+
+    @Test
+    void anItemJacksonCannotSerializeIsNeverScreenedThroughToString() throws Throwable {
+        var evaluated = new ArrayList<String>();
+        SemanticFailureDetector recording = (body, context) -> {
+            evaluated.add(body);
+            return Mono.just(SemanticVerdict.fromScore(0.99));
+        };
+        var unserializable = new UnserializablePayment();
+
+        StepVerifier.create(screen(Mono.just(unserializable), recording, 0.85))
+                .assertNext(item -> assertThat(item).isSameAs(unserializable))
+                .verifyComplete();
+        assertThat(evaluated).isEmpty();
+
+        properties.setFailOpen(false);
+        StepVerifier.create(screen(Mono.just(unserializable), recording, 0.85))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isExactlyInstanceOf(SemanticEvaluationException.class)
+                        .hasNoCause()
+                        .hasMessageNotContaining(IGNORED_MARKER)
+                        .hasMessageNotContaining(GETTER_ERROR))
+                .verify();
+        assertThat(evaluated).isEmpty();
+
+        // A DTO Jackson can serialize is still screened as JSON, and a raw string as it is.
+        StepVerifier.create(screen(Mono.just(new SerializablePayment()), recording, 0.85))
+                .verifyError(SemanticFailureException.class);
+        StepVerifier.create(screen(Mono.just("raw status"), recording, 0.85))
+                .verifyError(SemanticFailureException.class);
+        assertThat(evaluated).containsExactly("{\"status\":\"settled\"}", "raw status");
+    }
+
+    /** Leaves a customer field out of JSON but keeps it in toString(), and fails while serializing. */
+    public static class UnserializablePayment {
+        @JsonIgnore
+        public String getCustomerName() {
+            return IGNORED_MARKER;
+        }
+
+        public String getStatus() {
+            throw new IllegalStateException(GETTER_ERROR);
+        }
+
+        @Override
+        public String toString() {
+            return "UnserializablePayment[customerName=" + IGNORED_MARKER + "]";
+        }
+    }
+
+    public static class SerializablePayment {
+        public String getStatus() {
+            return "settled";
+        }
     }
 
     private SemanticFailureDetector scored(double score) {
