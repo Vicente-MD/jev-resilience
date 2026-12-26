@@ -9,6 +9,7 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
 
 
 import java.io.IOException;
@@ -16,6 +17,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -54,6 +56,28 @@ class PaymentServiceTest {
                 exchange.sendResponseHeaders(200, -1);
             }
         });
+        // Returns 503 on the first request, then 200 with the settled body.
+        AtomicInteger flakyCount = new AtomicInteger();
+        stub.createContext("/fake-downstream/payments/flaky", exchange -> {
+            try (exchange) {
+                int status = flakyCount.incrementAndGet() == 1 ? 503 : 200;
+                byte[] json = settled.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(status, json.length);
+                exchange.getResponseBody().write(json);
+            }
+        });
+        // HTTP 200 maintenance body, with its requests counted.
+        AtomicInteger maintenanceCount = new AtomicInteger();
+        stub.createContext("/fake-downstream/payments/maintenance-counted", exchange -> {
+            try (exchange) {
+                maintenanceCount.incrementAndGet();
+                byte[] json = maintenance.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, json.length);
+                exchange.getResponseBody().write(json);
+            }
+        });
         stub.start();
 
         try (var context = new SpringApplicationBuilder(PaymentApplication.class)
@@ -89,6 +113,18 @@ class PaymentServiceTest {
 
             // The same guard leaves a real decline untouched: it is a status, not an absence.
             assertEquals(declined, requireStatus(payments, "declined").block(timeout));
+
+            // Retry once, only on HTTP 503. This is safe for a read-only GET.
+            // Don't copy it to a charge POST: retrying could charge twice.
+            Retry retryOn503 = Retry.max(1)
+                    .filter(e -> e instanceof WebClientResponseException.ServiceUnavailable);
+
+            assertEquals(settled, payments.fetchStatus("flaky").retryWhen(retryOn503).block(timeout));
+            assertEquals(2, flakyCount.get());
+
+            var guarded = payments.fetchStatus("maintenance-counted").retryWhen(retryOn503);
+            assertThrows(SemanticFailureException.class, () -> guarded.block(timeout));
+            assertEquals(1, maintenanceCount.get());
         } finally {
             stub.stop(0);
         }
