@@ -297,6 +297,57 @@ sum(rate(jev_resilience_screening_decisions_seconds_count{outcome="passed"}[5m])
 sum(rate(jev_resilience_screening_decisions_seconds_count{outcome=~"inactive|error|skipped_oversize"}[5m]))
 ```
 
+### Roll out with observe-only
+
+Turning enforcement on straight away can reject legitimate outcomes. With the
+default heuristic, a business decline such as
+`{"code":"LIMIT_EXCEEDED","message":"Payment failed"}` scores 1.0 because of the
+word `failed`, so every declined payment would count as a semantic failure.
+`fail-open` does not help here: it only covers evaluation problems and still
+enforces a positive verdict. Observe-only lets you measure first:
+
+```yaml
+resilience:
+  semantic:
+    provider: heuristic
+    observe-only: true
+```
+
+In observe-only mode the same detector, threshold and `max-payload-size` apply,
+and every decision is recorded as usual, but the original item is always
+emitted. An item that enforcement would reject is recorded as `matched` and
+logged at debug level with the operation and score only. Response bodies are
+never logged. Because no `SemanticFailureException` is raised, a surrounding
+Resilience4j breaker records no failures. Detector errors, timeouts and
+oversized items are still recorded as `error` and `skipped_oversize`, separate
+from verdicts. Observe-only requires `fail-open: true`; combining it with
+`fail-open: false` fails startup.
+
+Suggested rollout:
+
+1. Start with a read-only staging integration, such as a payment status
+   lookup, not a call that moves money.
+2. Enable `observe-only: true` and watch the `matched` rate. Without
+   Micrometer, enable debug logging for
+   `ai.jev.resilience.aop.ReactiveSemanticCircuitBreakerAspect` instead.
+
+   ```promql
+   # Items that enforcement would reject
+   sum(rate(jev_resilience_screening_decisions_seconds_count{outcome="matched"}[5m]))
+   ```
+
+3. If legitimate outcomes show up as `matched`, adjust the heuristic patterns
+   or the threshold and keep observing.
+4. When `matched` covers only responses you want rejected, set
+   `observe-only: false` to enforce.
+
+To roll back, set `observe-only: true` again. Nothing else changes.
+
+Observation is not free. Every item is still evaluated, so detection latency is
+added to each call and can push calls over a slow-call threshold on a
+surrounding breaker. With a remote provider, response data is still sent to
+that provider in observe-only mode.
+
 ## Providers
 
 Choose `resilience.semantic.provider` and put credentials and model settings under
@@ -379,6 +430,7 @@ which can contain sensitive data.
 | `timeout` | `750ms` (`5s` for `ollama`) | Positive per-item duration. A timeout follows the evaluation-error policy. |
 | `max-payload-size` | `32KB` | Maximum UTF-8 size of one serialized payload, before provider-specific JSON wrapping. Oversized items follow the evaluation-error policy without calling the detector. Set `0B` to disable the limit. |
 | `include-payload-in-exception` | `false` | Retain the complete screened value in `SemanticFailureException.getPayloadSnippet()` only when explicitly enabled. |
+| `observe-only` | `false` | Evaluates and records every item as usual but always emits the original item, so matches never reach a surrounding breaker. Requires `fail-open: true`. See [Roll out with observe-only](#roll-out-with-observe-only). |
 
 ### Jev
 

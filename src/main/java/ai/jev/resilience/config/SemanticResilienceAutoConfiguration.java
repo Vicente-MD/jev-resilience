@@ -51,6 +51,10 @@ public class SemanticResilienceAutoConfiguration {
         if (properties.getMaxPayloadSize().isNegative()) {
             throw new IllegalArgumentException("resilience.semantic.max-payload-size must be zero or positive");
         }
+        if (properties.isObserveOnly() && !properties.isFailOpen()) {
+            throw new IllegalArgumentException("resilience.semantic.observe-only cannot be combined with "
+                    + "resilience.semantic.fail-open=false");
+        }
         SemanticFailureDetector detector = provider.create();
         return new ReactiveSemanticCircuitBreakerAspect(detector, mapper, properties, timeout,
                 observers.getIfAvailable(() -> ScreeningObserver.NOOP));

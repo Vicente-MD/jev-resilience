@@ -18,6 +18,7 @@ public class SemanticResilienceProperties {
     private DataSize maxPayloadSize = DataSize.ofKilobytes(32);
     /** Whether to retain the screened payload in a downstream semantic failure exception. */
     private boolean includePayloadInException;
+    private boolean observeOnly;
 
     public String getProvider() { return provider; }
     public void setProvider(String provider) { this.provider = provider; }
@@ -33,4 +34,6 @@ public class SemanticResilienceProperties {
     public void setIncludePayloadInException(boolean includePayloadInException) {
         this.includePayloadInException = includePayloadInException;
     }
+    public boolean isObserveOnly() { return observeOnly; }
+    public void setObserveOnly(boolean observeOnly) { this.observeOnly = observeOnly; }
 }
