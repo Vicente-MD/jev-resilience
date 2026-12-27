@@ -115,6 +115,12 @@ public class ReactiveSemanticCircuitBreakerAspect {
                         boolean matched = verdict.isFailure() && verdict.score() > threshold;
                         record(inactive ? ScreeningOutcome.INACTIVE
                                 : matched ? ScreeningOutcome.MATCHED : ScreeningOutcome.PASSED, start);
+                        if (matched && properties.isObserveOnly()) {
+                            // Only the operation and score: the payload stays out of the log.
+                            log.debug("Observe-only: {} would have been rejected (score {})",
+                                    context.operation(), verdict.score());
+                            return Mono.just(item);
+                        }
                         if (matched) {
                             String retainedPayload = properties.isIncludePayloadInException() ? evaluation.payload() : null;
                             return Mono.<T>error(new SemanticFailureException(verdict.score(), retainedPayload));

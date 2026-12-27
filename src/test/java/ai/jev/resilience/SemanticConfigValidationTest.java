@@ -40,6 +40,24 @@ class SemanticConfigValidationTest {
                     .hasMessageContaining(expectedProperty);
         });
     }
+    @Test
+    void observeOnlyWithFailClosedFailsStartupNamingBothSettings() {
+        runner.withPropertyValues("resilience.semantic.observe-only=true", "resilience.semantic.fail-open=false")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context).getFailure()
+                            .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                            .getRootCause()
+                            .hasMessageContaining("resilience.semantic.observe-only")
+                            .hasMessageContaining("resilience.semantic.fail-open");
+                });
+    }
+
+    @Test
+    void observeOnlyWithFailOpenStarts() {
+        runner.withPropertyValues("resilience.semantic.observe-only=true")
+                .run(context -> assertThat(context).hasNotFailed());
+    }
 
     @ParameterizedTest(name = "invalid {0} fails startup naming it")
     @ValueSource(strings = {"score-pointer", "failure-pointer", "reason-pointer"})

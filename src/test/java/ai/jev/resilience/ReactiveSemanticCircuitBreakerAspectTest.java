@@ -5,6 +5,9 @@ package ai.jev.resilience;
 import ai.jev.resilience.annotation.SemanticCircuitBreaker;
 import ai.jev.resilience.aop.ReactiveSemanticCircuitBreakerAspect;
 import ai.jev.resilience.config.SemanticResilienceProperties;
+import ai.jev.resilience.config.BuiltInProviderProperties;
+import ai.jev.resilience.metrics.ScreeningOutcome;
+import ai.jev.resilience.provider.HeuristicDetector;
 import ai.jev.resilience.detector.SemanticFailureDetector;
 import ai.jev.resilience.detector.SemanticVerdict;
 import ai.jev.resilience.exception.SemanticEvaluationException;
@@ -17,6 +20,8 @@ import io.github.resilience4j.reactor.circuitbreaker.operator.CircuitBreakerOper
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.Signature;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.util.unit.DataSize;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -25,8 +30,10 @@ import reactor.test.StepVerifier;
 import java.lang.annotation.Annotation;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -41,6 +48,7 @@ class ReactiveSemanticCircuitBreakerAspectTest {
     private static final String IGNORED_MARKER = "synthetic-ignored-customer-field";
     private static final String GETTER_ERROR = "synthetic status lookup failure";
     private final SemanticResilienceProperties properties = new SemanticResilienceProperties();
+    private final List<ScreeningOutcome> outcomes = new CopyOnWriteArrayList<>();
 
     @Test
     void usesStrictThresholdAndRequiresAPositiveClassification() throws Throwable {
@@ -316,7 +324,129 @@ class ReactiveSemanticCircuitBreakerAspectTest {
             return "settled";
         }
     }
+        @Test
+    void observeOnlyEmitsAMatchingItemAndKeepsDetectorErrorsSeparate() throws Throwable {
+        properties.setObserveOnly(true);
+        StepVerifier.create(screen(Mono.just("declined"), scored(0.99), 0.85))
+                .expectNext("declined").verifyComplete();
+        StepVerifier.create(screen(Mono.just("unknown"),
+                        (body, context) -> Mono.error(new IllegalStateException("detector unavailable")), 0.85))
+                .expectNext("unknown").verifyComplete();
+        assertThat(outcomes).containsExactly(ScreeningOutcome.MATCHED, ScreeningOutcome.ERROR);
+    }
 
+    @Test
+    void scoreEqualToTheThresholdPassesInBothModes() throws Throwable {
+        for (boolean observeOnly : new boolean[] {false, true}) {
+            properties.setObserveOnly(observeOnly);
+            outcomes.clear();
+            StepVerifier.create(screen(Mono.just("boundary"), scored(0.85), 0.85))
+                    .expectNext("boundary").verifyComplete();
+            assertThat(outcomes).containsExactly(ScreeningOutcome.PASSED);
+        }
+    }
+
+    @Test
+    void observeOnlyFluxKeepsOrderAndContinuesAfterAMatchWithOneSubscription() throws Throwable {
+        properties.setObserveOnly(true);
+        AtomicInteger subscriptions = new AtomicInteger();
+        var evaluated = new ArrayList<String>();
+        Flux<String> source = Flux.just("ok", "declined", "later")
+                .doOnSubscribe(subscription -> subscriptions.incrementAndGet());
+        Flux<Object> screened = ((Flux<?>) intercept(source, (body, context) -> {
+            evaluated.add(body);
+            return Mono.just(SemanticVerdict.fromScore(body.equals("declined") ? 0.99 : 0.1));
+        }, 0.85)).cast(Object.class);
+
+        StepVerifier.create(screened).expectNext("ok", "declined", "later").verifyComplete();
+        assertThat(subscriptions).hasValue(1);
+        assertThat(evaluated).containsExactly("ok", "declined", "later");
+        assertThat(outcomes).containsExactly(
+                ScreeningOutcome.PASSED, ScreeningOutcome.MATCHED, ScreeningOutcome.PASSED);
+    }
+
+    @Test
+    void observeOnlyPassesAnUpstreamErrorThroughUnchanged() throws Throwable {
+        properties.setObserveOnly(true);
+        RuntimeException upstream = new IllegalStateException("synthetic upstream failure");
+        Flux<Object> screened = ((Flux<?>) intercept(Flux.just("declined").concatWith(Mono.error(upstream)),
+                scored(0.99), 0.85)).cast(Object.class);
+
+        StepVerifier.create(screened)
+                .expectNext("declined")
+                .expectErrorSatisfies(error -> assertThat(error).isSameAs(upstream))
+                .verify(Duration.ofSeconds(5));
+        assertThat(outcomes).containsExactly(ScreeningOutcome.MATCHED);
+    }
+
+    @Test
+    void observeOnlyCancellationStopsTheActiveEvaluationAndStartsNoOther() throws Throwable {
+        properties.setObserveOnly(true);
+        AtomicInteger evaluations = new AtomicInteger();
+        AtomicBoolean detectorCancelled = new AtomicBoolean();
+        Flux<Object> screened = ((Flux<?>) intercept(Flux.just("declined", "pending", "never-screened"),
+                (body, context) -> {
+                    evaluations.incrementAndGet();
+                    if (body.equals("declined")) {
+                        return Mono.just(SemanticVerdict.fromScore(0.99));
+                    }
+                    return Mono.<SemanticVerdict>never().doOnCancel(() -> detectorCancelled.set(true));
+                }, 0.85)).cast(Object.class);
+
+        StepVerifier.create(screened)
+                .expectNext("declined")
+                .expectNoEvent(Duration.ofMillis(100))
+                .thenCancel()
+                .verify(Duration.ofSeconds(5));
+        assertThat(detectorCancelled).isTrue();
+        assertThat(evaluations).hasValue(2);
+    }
+
+    @Test
+    void repeatedDeclinesLeaveTheBreakerClosedInObserveOnlyButOpenItUnderEnforcement() throws Throwable {
+        // A legitimate business decline that the default heuristic scores 1.0 because of "failed".
+        String decline = "{\"code\":\"LIMIT_EXCEEDED\",\"message\":\"Payment failed\"}";
+        SemanticFailureDetector heuristic = new HeuristicDetector(defaultHeuristicPatterns());
+
+        properties.setObserveOnly(true);
+        CircuitBreaker observed = comparisonBreaker();
+        for (int call = 0; call < 4; call++) {
+            StepVerifier.create(screen(Mono.just(decline), heuristic, 0.85)
+                            .transformDeferred(CircuitBreakerOperator.of(observed)))
+                    .expectNext(decline).verifyComplete();
+        }
+        assertThat(observed.getMetrics().getNumberOfFailedCalls()).isZero();
+        assertThat(observed.getMetrics().getNumberOfSuccessfulCalls()).isEqualTo(4);
+        assertThat(observed.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+
+        properties.setObserveOnly(false);
+        CircuitBreaker enforced = comparisonBreaker();
+        for (int call = 0; call < 4; call++) {
+            StepVerifier.create(screen(Mono.just(decline), heuristic, 0.85)
+                            .transformDeferred(CircuitBreakerOperator.of(enforced)))
+                    .verifyError(SemanticFailureException.class);
+        }
+        assertThat(enforced.getState()).isEqualTo(CircuitBreaker.State.OPEN);
+        assertThat(outcomes).hasSize(8).containsOnly(ScreeningOutcome.MATCHED);
+    }
+
+    /** Opens on failures only: slow-call tripping is effectively off for the comparison. */
+    private static CircuitBreaker comparisonBreaker() {
+        return CircuitBreaker.of("payments", CircuitBreakerConfig.custom()
+                .slidingWindowSize(4)
+                .minimumNumberOfCalls(4)
+                .failureRateThreshold(50)
+                .slowCallDurationThreshold(Duration.ofMinutes(1))
+                .slowCallRateThreshold(100)
+                .build());
+    }
+
+    /** The heuristic's built-in patterns, bound the same way Spring Boot binds them. */
+    private static List<String> defaultHeuristicPatterns() {
+        return new Binder(new MapConfigurationPropertySource())
+                .bindOrCreate("resilience.semantic.providers", BuiltInProviderProperties.class)
+                .heuristic().patterns();
+    }
     private SemanticFailureDetector scored(double score) {
         return (body, context) -> Mono.just(SemanticVerdict.fromScore(score));
     }
@@ -327,7 +457,7 @@ class ReactiveSemanticCircuitBreakerAspectTest {
     }
 
     private Object intercept(Object input, SemanticFailureDetector detector, double threshold) throws Throwable {
-        var aspect = new ReactiveSemanticCircuitBreakerAspect(detector, new ObjectMapper(), properties, TIMEOUT);
+        var aspect = new ReactiveSemanticCircuitBreakerAspect(detector, new ObjectMapper(), properties, TIMEOUT,(outcome, durationNanos) -> outcomes.add(outcome));
         ProceedingJoinPoint joinPoint = mock(ProceedingJoinPoint.class);
         Signature signature = mock(Signature.class);
         when(signature.toLongString()).thenReturn("PaymentService.fetchStatus()");
