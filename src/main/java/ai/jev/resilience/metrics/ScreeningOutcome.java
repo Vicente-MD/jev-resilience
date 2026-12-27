@@ -15,6 +15,8 @@ public enum ScreeningOutcome {
     ERROR("error"),
     /** Not sent to the detector because the item is larger than {@code max-payload-size}. */
     SKIPPED_OVERSIZE("skipped_oversize"),
+    /** The item passed through unscreened because every detector permit was in use. */
+    SKIPPED_SATURATED("skipped_saturated"),
     /** Screening is not active (Jev without an API key), so the item passed through unscreened. */
     INACTIVE("inactive");
 

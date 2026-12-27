@@ -20,6 +20,12 @@ public class SemanticResilienceProperties {
     private boolean includePayloadInException;
     private boolean observeOnly;
 
+    /**
+     * Maximum detector evaluations allowed at once across all requests. Zero means no limit.
+     * When every permit is in use, further items pass through unscreened instead of queueing.
+     */
+    private int maxConcurrentDetectorCalls;
+
     public String getProvider() { return provider; }
     public void setProvider(String provider) { this.provider = provider; }
     public double getThreshold() { return threshold; }
@@ -28,6 +34,14 @@ public class SemanticResilienceProperties {
     public void setFailOpen(boolean failOpen) { this.failOpen = failOpen; }
     public Duration getTimeout() { return timeout; }
     public void setTimeout(Duration timeout) { this.timeout = timeout; }
+    public int getMaxConcurrentDetectorCalls() {
+        return maxConcurrentDetectorCalls;
+    }
+
+    public void setMaxConcurrentDetectorCalls(int maxConcurrentDetectorCalls) {
+        this.maxConcurrentDetectorCalls = maxConcurrentDetectorCalls;
+    }
+
     public DataSize getMaxPayloadSize() { return maxPayloadSize; }
     public void setMaxPayloadSize(DataSize maxPayloadSize) { this.maxPayloadSize = maxPayloadSize; }
     public boolean isIncludePayloadInException() { return includePayloadInException; }

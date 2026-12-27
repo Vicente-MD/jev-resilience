@@ -23,8 +23,11 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 
 import java.time.Duration;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -44,6 +47,7 @@ public class ReactiveSemanticCircuitBreakerAspect {
     private final Duration timeout;
     private final ScreeningObserver observer;
     private final boolean inactive;
+    private final Semaphore detectorPermits;
 
     public ReactiveSemanticCircuitBreakerAspect(SemanticFailureDetector detector, ObjectMapper objectMapper,
                                                SemanticResilienceProperties properties, Duration timeout) {
@@ -62,6 +66,12 @@ public class ReactiveSemanticCircuitBreakerAspect {
         this.timeout = timeout;
         this.observer = observer == null ? ScreeningObserver.NOOP : observer;
         this.inactive = detector instanceof InactiveDetector;
+        int limit = properties.getMaxConcurrentDetectorCalls();
+        if (limit < 0) {
+            throw new IllegalArgumentException(
+                    "resilience.semantic.max-concurrent-detector-calls must not be negative");
+        }
+        this.detectorPermits = limit == 0 ? null : new Semaphore(limit);
     }
 
     @Around(value = "@annotation(annotation)", argNames = "joinPoint,annotation")
@@ -97,10 +107,7 @@ public class ReactiveSemanticCircuitBreakerAspect {
         return Mono.defer(() -> {
             long start = System.nanoTime();
             return Mono.fromSupplier(() -> checkedPayload(item))
-                    .flatMap(payload -> Mono.defer(() -> detector.evaluate(payload, context))
-                            .timeout(timeout)
-                            .switchIfEmpty(Mono.error(new IllegalStateException("Detector returned an empty verdict")))
-                            .map(verdict -> new Evaluation(payload, verdict)))
+                    .flatMap(payload -> admittedEvaluation(payload, context))
                     .onErrorResume(error -> {
                         record(error instanceof PayloadTooLargeException
                                 ? ScreeningOutcome.SKIPPED_OVERSIZE : ScreeningOutcome.ERROR, start);
@@ -112,6 +119,10 @@ public class ReactiveSemanticCircuitBreakerAspect {
                     })
                     .flatMap(evaluation -> {
                         SemanticVerdict verdict = evaluation.verdict();
+                if (verdict == null) {
+                    record(ScreeningOutcome.SKIPPED_SATURATED, start);
+                    return Mono.just(item);
+                }
                         boolean matched = verdict.isFailure() && verdict.score() > threshold;
                         record(inactive ? ScreeningOutcome.INACTIVE
                                 : matched ? ScreeningOutcome.MATCHED : ScreeningOutcome.PASSED, start);
@@ -130,6 +141,44 @@ public class ReactiveSemanticCircuitBreakerAspect {
                     .defaultIfEmpty(item);
         });
     }
+
+    private Mono<Evaluation> admittedEvaluation(String payload, SemanticContext context) {
+    return Mono.defer(() -> {
+        if (inactive || detectorPermits == null) {
+            return detectorEvaluation(payload, context);
+        }
+        if (!detectorPermits.tryAcquire()) {
+            return Mono.just(new Evaluation(payload, null));
+        }
+        AtomicBoolean released = new AtomicBoolean();
+        Runnable release = () -> {
+            if (released.compareAndSet(false, true)) {
+                detectorPermits.release();
+            }
+        };
+        // Materializing releases the permit before the verdict or error is forwarded
+        // downstream. Cancellation releases through doFinally instead.
+        return detectorEvaluation(payload, context)
+                .materialize()
+                .map(signal -> {
+                    release.run();
+                    return signal;
+                })
+                .<Evaluation>dematerialize()
+                .doFinally(signalType -> {
+                    if (signalType == SignalType.CANCEL) {
+                        release.run();
+                    }
+                });
+    });
+}
+
+private Mono<Evaluation> detectorEvaluation(String payload, SemanticContext context) {
+    return Mono.defer(() -> detector.evaluate(payload, context))
+            .timeout(timeout)
+            .switchIfEmpty(Mono.error(new IllegalStateException("Detector returned an empty verdict")))
+            .map(verdict -> new Evaluation(payload, verdict));
+}
 
     /** Never lets a metrics failure change the item, the exception or the order of emissions. */
     private void record(ScreeningOutcome outcome, long start) {
@@ -176,6 +225,7 @@ public class ReactiveSemanticCircuitBreakerAspect {
         }
     }
 
+    // A null verdict marks an item skipped because every detector permit was in use.
     private record Evaluation(String payload, SemanticVerdict verdict) {}
 
     private static class PayloadTooLargeException extends RuntimeException {}

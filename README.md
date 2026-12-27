@@ -272,7 +272,7 @@ Its only tag is `outcome`:
 | `passed` | Screened; the verdict was negative or at or below the threshold (a score of 0 counts here) |
 | `matched` | Screened; the verdict was a failure above the threshold |
 | `error` | The detector failed, timed out or returned no verdict (counted once under either `fail-open` setting) |
-| `skipped_oversize` | Not screened because the item exceeds `max-payload-size` |
+| `skipped_oversize`, `skipped_saturated` | Not screened because the item exceeds `max-payload-size` |
 | `inactive` | Screening is not active (Jev without an API key), so the item passed through unscreened |
 
 The duration runs from the start of an item's screening to its decision and
@@ -429,6 +429,7 @@ which can contain sensitive data.
 | `fail-open` | `true` | Passes the original item through on timeout, provider error, or missing or invalid verdict, and logs a warning at most once a minute. With `false`, emits `SemanticEvaluationException`. |
 | `timeout` | `750ms` (`5s` for `ollama`) | Positive per-item duration. A timeout follows the evaluation-error policy. |
 | `max-payload-size` | `32KB` | Maximum UTF-8 size of one serialized payload, before provider-specific JSON wrapping. Oversized items follow the evaluation-error policy without calling the detector. Set `0B` to disable the limit. |
+| `max-concurrent-detector-calls` | `0` | Maximum detector evaluations at once across all requests. `0` means no limit. When saturated, items pass through unscreened instead of queueing. |
 | `include-payload-in-exception` | `false` | Retain the complete screened value in `SemanticFailureException.getPayloadSnippet()` only when explicitly enabled. |
 | `observe-only` | `false` | Evaluates and records every item as usual but always emits the original item, so matches never reach a surrounding breaker. Requires `fail-open: true`. See [Roll out with observe-only](#roll-out-with-observe-only). |
 
