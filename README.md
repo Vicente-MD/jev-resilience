@@ -272,7 +272,8 @@ Its only tag is `outcome`:
 | `passed` | Screened; the verdict was negative or at or below the threshold (a score of 0 counts here) |
 | `matched` | Screened; the verdict was a failure above the threshold |
 | `error` | The detector failed, timed out or returned no verdict (counted once under either `fail-open` setting) |
-| `skipped_oversize`, `skipped_saturated` | Not screened because the item exceeds `max-payload-size` |
+| `skipped_oversize` | Not screened because the item exceeds `max-payload-size` |
+| `skipped_saturated` | Not screened because every detector permit was in use |
 | `inactive` | Screening is not active (Jev without an API key), so the item passed through unscreened |
 
 The duration runs from the start of an item's screening to its decision and
