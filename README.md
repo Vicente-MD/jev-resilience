@@ -82,6 +82,11 @@ with JDK 17 or later.
 ./mvnw -f examples/payment-service/pom.xml test
 ```
 
+Before enabling a breaker on your own rules, run the
+[payment-service go/no-go check](examples/payment-service/README.md). It
+connects the detector comparison and breaker examples in that directory and
+shows why a green build can still hide a false alarm and a missed outage.
+
 To try changes to the starter itself, run `./mvnw install` before starting the
 example. Maven will use your locally installed build when the versions match.
 
