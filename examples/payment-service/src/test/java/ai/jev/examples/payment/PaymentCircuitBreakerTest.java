@@ -11,6 +11,7 @@ import io.github.resilience4j.reactor.circuitbreaker.operator.CircuitBreakerOper
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -30,44 +31,26 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class PaymentCircuitBreakerTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    private static final String SETTLED = "{\"status\":\"settled\"}";
+    private static final String DECLINED = "{\"status\":\"declined\",\"code\":\"LIMIT_EXCEEDED\"}";
+    private static final String MAINTENANCE =
+            "{\"status\":\"error\",\"message\":\"Payment system under maintenance\"}";
+    /** Synthetic fallback: the status is not known, which is not the same as settled. */
+    private static final String UNKNOWN = "{\"status\":\"unknown\"}";
 
     @Test
     void breakerOpensOnSemanticFailuresAndRecovers() throws IOException {
-        String settled = "{\"status\":\"settled\"}";
-        String declined = "{\"status\":\"declined\",\"code\":\"LIMIT_EXCEEDED\"}";
-        String maintenance = "{\"status\":\"error\",\"message\":\"Payment system under maintenance\"}";
         AtomicInteger downstreamCalls = new AtomicInteger();
+        HttpServer stub = startStub(downstreamCalls);
 
-        HttpServer stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        Map.of("settled", settled, "declined", declined, "maintenance", maintenance)
-                .forEach((id, body) -> stub.createContext("/fake-downstream/payments/" + id, exchange -> {
-                    downstreamCalls.incrementAndGet();
-                    try (exchange) {
-                        byte[] json = body.getBytes(StandardCharsets.UTF_8);
-                        exchange.getResponseHeaders().set("Content-Type", "application/json");
-                        exchange.sendResponseHeaders(200, json.length);
-                        exchange.getResponseBody().write(json);
-                    }
-                }));
-        stub.start();
-
-        try (var context = new SpringApplicationBuilder(PaymentApplication.class)
-                .web(WebApplicationType.NONE)
-                .run("--example.downstream-base-url=http://127.0.0.1:" + stub.getAddress().getPort(),
-                        "--resilience.semantic.provider=heuristic")) {
+        try (var context = startApplication(stub)) {
             var payments = context.getBean(PaymentService.class);
-            // Small explicit window: 2 failures in 3 calls opens the breaker.
-            CircuitBreaker breaker = CircuitBreaker.of("payments", CircuitBreakerConfig.custom()
-                    .slidingWindowSize(3)
-                    .minimumNumberOfCalls(3)
-                    .failureRateThreshold(50)
-                    .permittedNumberOfCallsInHalfOpenState(1)
-                    .build());
+            CircuitBreaker breaker = newBreaker();
 
             assertEquals(CircuitBreaker.State.CLOSED, breaker.getState());
 
             // A legitimate decline passes through and is not a failure.
-            assertEquals(declined, fetchStatus(payments, breaker, "declined"));
+            assertEquals(DECLINED, fetchStatus(payments, breaker, "declined"));
             assertEquals(0, breaker.getMetrics().getNumberOfFailedCalls());
             assertEquals(CircuitBreaker.State.CLOSED, breaker.getState());
 
@@ -86,9 +69,60 @@ class PaymentCircuitBreakerTest {
             // One healthy probe in half-open closes it again.
             breaker.transitionToHalfOpenState();
             assertEquals(CircuitBreaker.State.HALF_OPEN, breaker.getState());
-            assertEquals(settled, fetchStatus(payments, breaker, "settled"));
+            assertEquals(SETTLED, fetchStatus(payments, breaker, "settled"));
             assertEquals(CircuitBreaker.State.CLOSED, breaker.getState());
             assertEquals(4, downstreamCalls.get());
+        } finally {
+            stub.stop(0);
+        }
+    }
+
+    /**
+     * The caller sees the same answers in both orders until the breaker opens.
+     * Only a fallback after the breaker lets it count the outage and stop the calls.
+     */
+    @Test
+    void fallbackBelongsAfterTheBreaker() throws IOException {
+        AtomicInteger downstreamCalls = new AtomicInteger();
+        HttpServer stub = startStub(downstreamCalls);
+
+        try (var context = startApplication(stub)) {
+            var payments = context.getBean(PaymentService.class);
+
+            // Ordering pitfall: the fallback runs first, so the breaker only sees successes.
+            CircuitBreaker hidden = newBreaker();
+            assertEquals(DECLINED, fallbackBeforeBreaker(payments, hidden, "declined"));
+            for (int call = 0; call < 2; call++) {
+                assertEquals(UNKNOWN, fallbackBeforeBreaker(payments, hidden, "maintenance"));
+            }
+            assertEquals(3, hidden.getMetrics().getNumberOfSuccessfulCalls());
+            assertEquals(0, hidden.getMetrics().getNumberOfFailedCalls());
+            assertEquals(CircuitBreaker.State.CLOSED, hidden.getState());
+
+            // The vendor is down, and the next request still reaches it.
+            int before = downstreamCalls.get();
+            assertEquals(UNKNOWN, fallbackBeforeBreaker(payments, hidden, "maintenance"));
+            assertEquals(1, downstreamCalls.get() - before);
+
+            // Recommended order: the breaker sees the failure, then the caller gets the fallback.
+            CircuitBreaker breaker = newBreaker();
+            assertEquals(DECLINED, fallbackAfterBreaker(payments, breaker, "declined"));
+            assertEquals(1, breaker.getMetrics().getNumberOfSuccessfulCalls());
+            assertEquals(0, breaker.getMetrics().getNumberOfFailedCalls());
+            assertEquals(CircuitBreaker.State.CLOSED, breaker.getState());
+            for (int call = 0; call < 2; call++) {
+                assertEquals(UNKNOWN, fallbackAfterBreaker(payments, breaker, "maintenance"));
+            }
+            assertEquals(1, breaker.getMetrics().getNumberOfSuccessfulCalls());
+            assertEquals(2, breaker.getMetrics().getNumberOfFailedCalls());
+            assertEquals(CircuitBreaker.State.OPEN, breaker.getState());
+
+            // Rejected without a vendor call. The fallback only covers semantic failures,
+            // so the rejection is not reported as an unknown status.
+            before = downstreamCalls.get();
+            assertThrows(CallNotPermittedException.class,
+                    () -> fallbackAfterBreaker(payments, breaker, "maintenance"));
+            assertEquals(0, downstreamCalls.get() - before);
         } finally {
             stub.stop(0);
         }
@@ -98,5 +132,53 @@ class PaymentCircuitBreakerTest {
         return payments.fetchStatus(id)
                 .transformDeferred(CircuitBreakerOperator.of(breaker))
                 .block(TIMEOUT);
+    }
+
+    /** Pitfall: do not copy this order. */
+    private static String fallbackBeforeBreaker(PaymentService payments, CircuitBreaker breaker, String id) {
+        return payments.fetchStatus(id)
+                .onErrorReturn(SemanticFailureException.class, UNKNOWN)
+                .transformDeferred(CircuitBreakerOperator.of(breaker))
+                .block(TIMEOUT);
+    }
+
+    private static String fallbackAfterBreaker(PaymentService payments, CircuitBreaker breaker, String id) {
+        return payments.fetchStatus(id)
+                .transformDeferred(CircuitBreakerOperator.of(breaker))
+                .onErrorReturn(SemanticFailureException.class, UNKNOWN)
+                .block(TIMEOUT);
+    }
+
+    /** Small explicit window: 2 failures in 3 calls opens the breaker. */
+    private static CircuitBreaker newBreaker() {
+        return CircuitBreaker.of("payments", CircuitBreakerConfig.custom()
+                .slidingWindowSize(3)
+                .minimumNumberOfCalls(3)
+                .failureRateThreshold(50)
+                .permittedNumberOfCallsInHalfOpenState(1)
+                .build());
+    }
+
+    private static HttpServer startStub(AtomicInteger downstreamCalls) throws IOException {
+        HttpServer stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        Map.of("settled", SETTLED, "declined", DECLINED, "maintenance", MAINTENANCE)
+                .forEach((id, body) -> stub.createContext("/fake-downstream/payments/" + id, exchange -> {
+                    downstreamCalls.incrementAndGet();
+                    try (exchange) {
+                        byte[] json = body.getBytes(StandardCharsets.UTF_8);
+                        exchange.getResponseHeaders().set("Content-Type", "application/json");
+                        exchange.sendResponseHeaders(200, json.length);
+                        exchange.getResponseBody().write(json);
+                    }
+                }));
+        stub.start();
+        return stub;
+    }
+
+    private static ConfigurableApplicationContext startApplication(HttpServer stub) {
+        return new SpringApplicationBuilder(PaymentApplication.class)
+                .web(WebApplicationType.NONE)
+                .run("--example.downstream-base-url=http://127.0.0.1:" + stub.getAddress().getPort(),
+                        "--resilience.semantic.provider=heuristic");
     }
 }
