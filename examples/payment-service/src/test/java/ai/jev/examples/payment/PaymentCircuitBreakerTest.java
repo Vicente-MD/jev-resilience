@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import reactor.core.publisher.Mono;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -128,6 +129,49 @@ class PaymentCircuitBreakerTest {
         }
     }
 
+    /**
+     * Caching before the breaker replays one vendor failure through it for every
+     * subscriber, so a single outage opens a two-call window. Caching after the
+     * breaker still replays the error to each subscriber, but the breaker only
+     * measures the one vendor call. The cache is local to this test; payment
+     * statuses are too time-sensitive to cache indefinitely.
+     */
+    @Test
+    void cachePlacementChangesWhatTheBreakerMeasures() throws IOException {
+        AtomicInteger downstreamCalls = new AtomicInteger();
+        HttpServer stub = startStub(downstreamCalls);
+
+        try (var context = startApplication(stub)) {
+            var payments = context.getBean(PaymentService.class);
+
+            CircuitBreaker cachedBeforeBreaker = newTwoCallBreaker();
+            Mono<String> replayThroughBreaker = payments.fetchStatus("maintenance")
+                    .cache()
+                    .transformDeferred(CircuitBreakerOperator.of(cachedBeforeBreaker));
+            int before = downstreamCalls.get();
+            for (int call = 0; call < 2; call++) {
+                assertThrows(SemanticFailureException.class, () -> replayThroughBreaker.block(TIMEOUT));
+            }
+            assertEquals(1, downstreamCalls.get() - before);
+            assertEquals(2, cachedBeforeBreaker.getMetrics().getNumberOfFailedCalls());
+            assertEquals(CircuitBreaker.State.OPEN, cachedBeforeBreaker.getState());
+
+            CircuitBreaker breakerBeforeCache = newTwoCallBreaker();
+            Mono<String> replayAfterBreaker = payments.fetchStatus("maintenance")
+                    .transformDeferred(CircuitBreakerOperator.of(breakerBeforeCache))
+                    .cache();
+            before = downstreamCalls.get();
+            for (int call = 0; call < 2; call++) {
+                assertThrows(SemanticFailureException.class, () -> replayAfterBreaker.block(TIMEOUT));
+            }
+            assertEquals(1, downstreamCalls.get() - before);
+            assertEquals(1, breakerBeforeCache.getMetrics().getNumberOfFailedCalls());
+            assertEquals(CircuitBreaker.State.CLOSED, breakerBeforeCache.getState());
+        } finally {
+            stub.stop(0);
+        }
+    }
+
     private static String fetchStatus(PaymentService payments, CircuitBreaker breaker, String id) {
         return payments.fetchStatus(id)
                 .transformDeferred(CircuitBreakerOperator.of(breaker))
@@ -156,6 +200,15 @@ class PaymentCircuitBreakerTest {
                 .minimumNumberOfCalls(3)
                 .failureRateThreshold(50)
                 .permittedNumberOfCallsInHalfOpenState(1)
+                .build());
+    }
+
+    /** A two-call window that opens when both calls record failures. */
+    private static CircuitBreaker newTwoCallBreaker() {
+        return CircuitBreaker.of("payments", CircuitBreakerConfig.custom()
+                .slidingWindowSize(2)
+                .minimumNumberOfCalls(2)
+                .failureRateThreshold(100)
                 .build());
     }
 
