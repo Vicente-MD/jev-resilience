@@ -41,6 +41,24 @@ class SemanticConfigValidationTest {
         });
     }
     @Test
+    void thresholdOfOneStartsWithOneWarning(CapturedOutput output) {
+        runner.withPropertyValues("resilience.semantic.threshold=1.0")
+                .run(context -> assertThat(context).hasNotFailed());
+
+        assertThat(output.getAll())
+                .containsOnlyOnce("resilience.semantic.threshold is 1.0")
+                .contains("can never match");
+    }
+
+    @ParameterizedTest(name = "threshold {0} starts without the 1.0 warning")
+    @ValueSource(strings = {"", "resilience.semantic.threshold=0.99"})
+    void thresholdBelowOneStartsWithoutWarning(String property, CapturedOutput output) {
+        ApplicationContextRunner configured = property.isEmpty() ? runner : runner.withPropertyValues(property);
+        configured.run(context -> assertThat(context).hasNotFailed());
+
+        assertThat(output.getAll()).doesNotContain("resilience.semantic.threshold is 1.0");
+    }
+    @Test
     void observeOnlyWithFailClosedFailsStartupNamingBothSettings() {
         runner.withPropertyValues("resilience.semantic.observe-only=true", "resilience.semantic.fail-open=false")
                 .run(context -> {
