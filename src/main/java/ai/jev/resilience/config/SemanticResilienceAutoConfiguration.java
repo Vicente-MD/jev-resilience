@@ -13,6 +13,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.EnableAspectJAutoProxy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.HashMap;
@@ -24,6 +26,8 @@ import java.util.Map;
 @EnableAspectJAutoProxy
 @EnableConfigurationProperties(SemanticResilienceProperties.class)
 public class SemanticResilienceAutoConfiguration {
+    private static final Logger log = LoggerFactory.getLogger(SemanticResilienceAutoConfiguration.class);
+
     @Bean
     @ConditionalOnMissingBean
     ReactiveSemanticCircuitBreakerAspect reactiveSemanticCircuitBreakerAspect(
@@ -47,6 +51,11 @@ public class SemanticResilienceAutoConfiguration {
         double threshold = properties.getThreshold();
         if (!Double.isFinite(threshold) || threshold < 0 || threshold > 1) {
             throw new IllegalArgumentException("resilience.semantic.threshold must be between 0 and 1");
+        }
+        if (threshold == 1.0) {
+            log.warn("resilience.semantic.threshold is 1.0, so methods inheriting this value can never match: "
+                    + "scores cannot exceed 1.0 and the comparison is strict. Evaluations still run. "
+                    + "Lower the threshold, or set a lower threshold on the annotation.");
         }
         if (properties.getMaxPayloadSize().isNegative()) {
             throw new IllegalArgumentException("resilience.semantic.max-payload-size must be zero or positive");
