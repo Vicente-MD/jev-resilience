@@ -30,7 +30,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -412,31 +412,45 @@ class SemanticProvidersIntegrationTest {
     @Test
     void providerReturningNullFailsStartupInBothFailOpenModes() {
         for (String failOpen : List.of("true", "false")) {
-            NullProviderPlugin.CALLED.set(false);
+            // The counter is reset for each context, so it only counts the calls made while
+            // this one startup runs: a factory called twice would show up as 2.
+            NullProviderPlugin.CREATE_CALLS.set(0);
             runner.withUserConfiguration(NullProviderPlugin.class)
                     .withPropertyValues(
                             "resilience.semantic.provider=broken",
                             "resilience.semantic.fail-open=" + failOpen)
                     .run(context -> {
                         assertThat(context).hasFailed();
-                        assertThat(context.getStartupFailure())
-                                .hasStackTraceContaining("broken")
-                                .hasStackTraceContaining("returned null from create");
-                        assertThat(NullProviderPlugin.CALLED).isTrue();
+                        Throwable rootCause = rootCauseOf(context.getStartupFailure());
+                        assertThat(rootCause)
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("broken")
+                                .hasMessageContaining("returned null from create");
+                        assertThat(NullProviderPlugin.CREATE_CALLS.get())
+                                .as("provider.create() calls for fail-open=%s", failOpen)
+                                .isEqualTo(1);
                     });
         }
     }
 
     @Test
     void unselectedProviderFactoryIsNeverCalled() {
-        NullProviderPlugin.CALLED.set(false);
+        NullProviderPlugin.CREATE_CALLS.set(0);
         runner.withUserConfiguration(NullProviderPlugin.class)
                 .withPropertyValues("resilience.semantic.provider=mock")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(PaymentService.class)).isNotNull();
-                    assertThat(NullProviderPlugin.CALLED).isFalse();
+                    assertThat(NullProviderPlugin.CREATE_CALLS.get()).isZero();
                 });
+    }
+
+    private static Throwable rootCauseOf(Throwable failure) {
+        Throwable cause = failure;
+        while (cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        return cause;
     }
 
     private static void expectFailure(PaymentService service) {
@@ -486,7 +500,7 @@ class SemanticProvidersIntegrationTest {
 
     @Configuration(proxyBeanMethods = false)
     static class NullProviderPlugin {
-        static final AtomicBoolean CALLED = new AtomicBoolean(false);
+        static final AtomicInteger CREATE_CALLS = new AtomicInteger(0);
 
         @Bean
         SemanticDetectorProvider brokenProvider() {
@@ -498,7 +512,7 @@ class SemanticProvidersIntegrationTest {
 
                 @Override
                 public SemanticFailureDetector create() {
-                    CALLED.set(true);
+                    CREATE_CALLS.incrementAndGet();
                     return null;
                 }
             };
