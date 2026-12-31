@@ -124,6 +124,26 @@ outcome is rejected, check the following.
 
 - **Detector timeouts versus semantic failures:** A `SemanticFailureException` indicates that the detector identified a failure above the configured threshold. A timeout or provider error is an evaluation error, not a semantic failure. With `fail-open: true` (the default), the original item passes through when evaluation fails. Set `fail-open: false` to emit `SemanticEvaluationException` instead. See [Count failures with Resilience4j](#count-failures-with-resilience4j) and [Configuration reference](#configuration-reference) for details.
 
+- **A maintenance response returns 200 instead of 503:** The payload may be
+  bigger than `resilience.semantic.max-payload-size`, so it is skipped before
+  the detector ever sees it and fail-open passes it through. That 200 says
+  nothing about the verdict. To see it happen, start the demo with a tiny
+  limit and run the smoke check in a second terminal:
+
+  ```bash
+  ./mvnw -f examples/payment-service/pom.xml spring-boot:run -Dspring-boot.run.arguments=--resilience.semantic.max-payload-size=48B
+  sh examples/payment-service/check-demo.sh
+  ```
+
+  `/payments/demo` now returns `200` instead of the expected `503`, the script
+  exits with code `1`, and the demo log warns that semantic evaluation was
+  unavailable (`PayloadTooLargeException`) and the response passed through
+  unscreened. Stop the demo, restart it without the override and run the check
+  again: `/payments/demo` is back to `503` and the script exits with code `0`.
+  If your real payloads hit this, raise the limit — see `max-payload-size` in
+  the [configuration reference](#configuration-reference); it counts UTF-8
+  bytes of the serialized payload.
+
 **Verify the keyless payment demo:** Start the demo with the heuristic
 provider, then run `sh examples/payment-service/check-demo.sh` in a second
 terminal. Compare the results for all four routes with the expected statuses
