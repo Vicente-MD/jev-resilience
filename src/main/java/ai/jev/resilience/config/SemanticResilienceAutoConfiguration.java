@@ -65,6 +65,15 @@ public class SemanticResilienceAutoConfiguration {
                     + "resilience.semantic.fail-open=false");
         }
         SemanticFailureDetector detector = provider.create();
+        if (detector == null) {
+            // A provider that returns null would otherwise pass an unusable detector into the aspect;
+            // with fail-open enabled every response would then go through unscreened. Fail the startup
+            // right here, naming the selected provider id and the null factory result. Do not log the
+            // provider object or its settings.
+            throw new IllegalStateException("Semantic detector provider '" + provider.id()
+                    + "' returned null from create(); the provider factory must return a "
+                    + "SemanticFailureDetector, not null");
+        }
         return new ReactiveSemanticCircuitBreakerAspect(detector, mapper, properties, timeout,
                 observers.getIfAvailable(() -> ScreeningObserver.NOOP));
     }

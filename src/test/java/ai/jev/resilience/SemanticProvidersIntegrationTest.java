@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -408,6 +409,36 @@ class SemanticProvidersIntegrationTest {
                         .hasStackTraceContaining("Unknown semantic detector provider: missing"));
     }
 
+    @Test
+    void providerReturningNullFailsStartupInBothFailOpenModes() {
+        for (String failOpen : List.of("true", "false")) {
+            NullProviderPlugin.CALLED.set(false);
+            runner.withUserConfiguration(NullProviderPlugin.class)
+                    .withPropertyValues(
+                            "resilience.semantic.provider=broken",
+                            "resilience.semantic.fail-open=" + failOpen)
+                    .run(context -> {
+                        assertThat(context).hasFailed();
+                        assertThat(context.getStartupFailure())
+                                .hasStackTraceContaining("broken")
+                                .hasStackTraceContaining("returned null from create");
+                        assertThat(NullProviderPlugin.CALLED).isTrue();
+                    });
+        }
+    }
+
+    @Test
+    void unselectedProviderFactoryIsNeverCalled() {
+        NullProviderPlugin.CALLED.set(false);
+        runner.withUserConfiguration(NullProviderPlugin.class)
+                .withPropertyValues("resilience.semantic.provider=mock")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(PaymentService.class)).isNotNull();
+                    assertThat(NullProviderPlugin.CALLED).isFalse();
+                });
+    }
+
     private static void expectFailure(PaymentService service) {
         StepVerifier.create(service.fetchStatus()).expectError(SemanticFailureException.class).verify(TEST_TIMEOUT);
     }
@@ -448,6 +479,27 @@ class SemanticProvidersIntegrationTest {
                 @Override
                 public SemanticFailureDetector create() {
                     return (body, context) -> Mono.just(new SemanticVerdict(0.97, true, null));
+                }
+            };
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class NullProviderPlugin {
+        static final AtomicBoolean CALLED = new AtomicBoolean(false);
+
+        @Bean
+        SemanticDetectorProvider brokenProvider() {
+            return new SemanticDetectorProvider() {
+                @Override
+                public String id() {
+                    return "broken";
+                }
+
+                @Override
+                public SemanticFailureDetector create() {
+                    CALLED.set(true);
+                    return null;
                 }
             };
         }
