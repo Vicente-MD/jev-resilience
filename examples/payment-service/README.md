@@ -59,10 +59,14 @@ The sequence to watch:
 
 Run this rehearsal locally with JDK 17 or 21. It uses the built-in heuristic and synthetic payment endpoints only. No provider API keys, external services, or production data are required.
 
-Install the local starter from the repository root:
+Observe-only mode is not in the published `0.2.0` starter, so this rehearsal uses a local build of `main`. That build has the same Maven coordinates as the published one. To keep the two apart, all three Maven commands below use a temporary local repository, `target/rehearsal-m2`. Your normal local repository, and a `0.2.0` artifact in it, stay as they are.
+
+Run every command from the repository root, and pass the same `-Dmaven.repo.local` path each time. Without it, Maven uses the `0.2.0` artifact from your normal local repository or JitPack, which ignores `observe-only` and still enforces matches.
+
+Install the local starter. The first run downloads all dependencies into the temporary repository:
 
 ```bash
-./mvnw install -DskipTests
+./mvnw "-Dmaven.repo.local=$PWD/target/rehearsal-m2" install -DskipTests
 ```
 
 ### Observe-only mode
@@ -70,7 +74,7 @@ Install the local starter from the repository root:
 Start the application on loopback port 8080:
 
 ```bash
-./mvnw -f examples/payment-service/pom.xml spring-boot:run "-Dspring-boot.run.arguments=--server.address=127.0.0.1 --server.port=8080 --resilience.semantic.provider=heuristic --resilience.semantic.observe-only=true --logging.level.ai.jev.resilience.aop.ReactiveSemanticCircuitBreakerAspect=DEBUG"
+./mvnw "-Dmaven.repo.local=$PWD/target/rehearsal-m2" -f examples/payment-service/pom.xml spring-boot:run "-Dspring-boot.run.arguments=--server.address=127.0.0.1 --server.port=8080 --resilience.semantic.provider=heuristic --resilience.semantic.observe-only=true --logging.level.ai.jev.resilience.aop.ReactiveSemanticCircuitBreakerAspect=DEBUG"
 ```
 
 In another terminal, call both synthetic endpoints:
@@ -93,7 +97,7 @@ Stop the application before switching modes.
 Restart the application with enforcement enabled:
 
 ```bash
-./mvnw -f examples/payment-service/pom.xml spring-boot:run "-Dspring-boot.run.arguments=--server.address=127.0.0.1 --server.port=8080 --resilience.semantic.provider=heuristic --resilience.semantic.observe-only=false"
+./mvnw "-Dmaven.repo.local=$PWD/target/rehearsal-m2" -f examples/payment-service/pom.xml spring-boot:run "-Dspring-boot.run.arguments=--server.address=127.0.0.1 --server.port=8080 --resilience.semantic.provider=heuristic --resilience.semantic.observe-only=false"
 ```
 
 Run the existing smoke-check script unchanged:
@@ -118,6 +122,8 @@ On Windows, if `sh` is unavailable in PowerShell, run the script through Git Bas
 ```powershell
 & "C:\Program Files\Git\bin\bash.exe" examples/payment-service/check-demo.sh 8080
 ```
+
+When you are done, `./mvnw clean` from the repository root deletes `target/`, including the temporary repository.
 
 ### Verified local rehearsal
 
