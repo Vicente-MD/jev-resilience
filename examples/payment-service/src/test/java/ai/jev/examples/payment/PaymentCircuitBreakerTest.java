@@ -77,6 +77,50 @@ class PaymentCircuitBreakerTest {
             stub.stop(0);
         }
     }
+    @Test
+    void maintenanceProbeReopensHalfOpenBreaker() throws IOException {
+        AtomicInteger downstreamCalls = new AtomicInteger();
+        HttpServer stub = startStub(downstreamCalls);
+
+        try (var context = startApplication(stub)) {
+            var payments = context.getBean(PaymentService.class);
+            CircuitBreaker breaker = newBreaker();
+
+            // Step 1: Explicitly move the breaker to OPEN.
+            breaker.transitionToOpenState();
+            assertEquals(CircuitBreaker.State.OPEN, breaker.getState());
+
+            // Step 2: Move the breaker to HALF_OPEN.
+            breaker.transitionToHalfOpenState();
+            assertEquals(CircuitBreaker.State.HALF_OPEN, breaker.getState());
+
+            // Step 3: Maintenance probe returns HTTP 200,
+            // but semantic screening identifies a failure.
+            assertThrows(SemanticFailureException.class,
+                    () -> fetchStatus(payments, breaker, "maintenance"));
+
+            assertEquals(1, downstreamCalls.get());
+            assertEquals(CircuitBreaker.State.OPEN, breaker.getState());
+
+            // Step 4: Another request must be rejected.
+            assertThrows(CallNotPermittedException.class,
+                    () -> fetchStatus(payments, breaker, "settled"));
+
+            assertEquals(1, downstreamCalls.get());
+
+            // Step 5: Try another HALF_OPEN probe with a healthy response.
+            breaker.transitionToHalfOpenState();
+            assertEquals(CircuitBreaker.State.HALF_OPEN, breaker.getState());
+
+            assertEquals(SETTLED, fetchStatus(payments, breaker, "settled"));
+
+            assertEquals(CircuitBreaker.State.CLOSED, breaker.getState());
+            assertEquals(2, downstreamCalls.get());
+
+        } finally {
+            stub.stop(0);
+        }
+    }
 
     /**
      * The caller sees the same answers in both orders until the breaker opens.
