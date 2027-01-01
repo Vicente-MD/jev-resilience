@@ -49,6 +49,12 @@ cd jev-resilience
 ./mvnw -f examples/payment-service/pom.xml spring-boot:run
 ```
 
+> **Version note:** The published `0.2.0` starter has no observe-only mode and no
+> screening metrics. It ignores `resilience.semantic.observe-only=true` and still
+> enforces matches. Both features need a local build of `main`, which has the same
+> Maven version. The [observe-only rehearsal](examples/payment-service/README.md#3-rehearse-observe-only-then-enforcement)
+> shows how to run that build without replacing your `0.2.0` artifact.
+
 From the repository root in a second terminal, run the demo check.
 
 ```bash
