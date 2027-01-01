@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -408,6 +409,50 @@ class SemanticProvidersIntegrationTest {
                         .hasStackTraceContaining("Unknown semantic detector provider: missing"));
     }
 
+    @Test
+    void providerReturningNullFailsStartupInBothFailOpenModes() {
+        for (String failOpen : List.of("true", "false")) {
+            // The counter is reset for each context, so it only counts the calls made while
+            // this one startup runs: a factory called twice would show up as 2.
+            NullProviderPlugin.CREATE_CALLS.set(0);
+            runner.withUserConfiguration(NullProviderPlugin.class)
+                    .withPropertyValues(
+                            "resilience.semantic.provider=broken",
+                            "resilience.semantic.fail-open=" + failOpen)
+                    .run(context -> {
+                        assertThat(context).hasFailed();
+                        Throwable rootCause = rootCauseOf(context.getStartupFailure());
+                        assertThat(rootCause)
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("broken")
+                                .hasMessageContaining("returned null from create");
+                        assertThat(NullProviderPlugin.CREATE_CALLS.get())
+                                .as("provider.create() calls for fail-open=%s", failOpen)
+                                .isEqualTo(1);
+                    });
+        }
+    }
+
+    @Test
+    void unselectedProviderFactoryIsNeverCalled() {
+        NullProviderPlugin.CREATE_CALLS.set(0);
+        runner.withUserConfiguration(NullProviderPlugin.class)
+                .withPropertyValues("resilience.semantic.provider=mock")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(PaymentService.class)).isNotNull();
+                    assertThat(NullProviderPlugin.CREATE_CALLS.get()).isZero();
+                });
+    }
+
+    private static Throwable rootCauseOf(Throwable failure) {
+        Throwable cause = failure;
+        while (cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        return cause;
+    }
+
     private static void expectFailure(PaymentService service) {
         StepVerifier.create(service.fetchStatus()).expectError(SemanticFailureException.class).verify(TEST_TIMEOUT);
     }
@@ -448,6 +493,27 @@ class SemanticProvidersIntegrationTest {
                 @Override
                 public SemanticFailureDetector create() {
                     return (body, context) -> Mono.just(new SemanticVerdict(0.97, true, null));
+                }
+            };
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class NullProviderPlugin {
+        static final AtomicInteger CREATE_CALLS = new AtomicInteger(0);
+
+        @Bean
+        SemanticDetectorProvider brokenProvider() {
+            return new SemanticDetectorProvider() {
+                @Override
+                public String id() {
+                    return "broken";
+                }
+
+                @Override
+                public SemanticFailureDetector create() {
+                    CREATE_CALLS.incrementAndGet();
+                    return null;
                 }
             };
         }
