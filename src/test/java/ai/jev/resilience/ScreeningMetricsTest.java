@@ -205,7 +205,7 @@ class ScreeningMetricsTest {
         assertThat(timer.getId().getTags()).extracting(tag -> tag.getKey()).containsExactly("outcome");
         assertThat(registry.getMeters()).allSatisfy(meter -> assertThat(meter.getId().getTags())
                 .allSatisfy(tag -> assertThat(tag.getValue())
-                        .isIn("passed", "matched", "error", "skipped_oversize", "inactive")));
+                        .isIn("passed", "matched", "error", "skipped_oversize", "skipped_saturated", "inactive")));
     }
 
     // ---------------------------------------------------------------- Spring wiring
@@ -221,7 +221,7 @@ class ScreeningMetricsTest {
         runner.withUserConfiguration(RegistryConfiguration.class).run(context -> {
             assertThat(context).hasSingleBean(ScreeningObserver.class);
             assertThat(context.getBean(ScreeningObserver.class)).isInstanceOf(MicrometerScreeningObserver.class);
-            assertThat(context.getBean(MeterRegistry.class).find(METRIC).timers()).hasSize(5);
+            assertThat(context.getBean(MeterRegistry.class).find(METRIC).timers()).hasSize(6);
         });
     }
 
@@ -261,7 +261,7 @@ class ScreeningMetricsTest {
         runner.withUserConfiguration(PrimaryRegistryConfiguration.class).run(context -> {
             assertThat(context).hasNotFailed();
             assertThat(context.getBean(ScreeningObserver.class)).isInstanceOf(MicrometerScreeningObserver.class);
-            assertThat(context.getBean("primaryRegistry", MeterRegistry.class).find(METRIC).timers()).hasSize(5);
+            assertThat(context.getBean("primaryRegistry", MeterRegistry.class).find(METRIC).timers()).hasSize(6);
             assertThat(context.getBean("otherRegistry", MeterRegistry.class).find(METRIC).timers()).isEmpty();
         });
     }
